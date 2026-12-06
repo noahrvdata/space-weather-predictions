@@ -1,0 +1,39 @@
+name: Daily Space Weather Forecast & Deployment
+
+on:
+  schedule:
+    # Runs daily at 14:00 UTC (6:00 AM Pacific Standard Time)
+    - cron: '0 14 * * *'
+  workflow_dispatch: # Allows manual trigger directly from GitHub Web UI
+
+jobs:
+  run-forecast-pipeline:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v3
+
+    - name: Set up Python Environment
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.10'
+        cache: 'pip'
+
+    - name: Install Production Dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install pandas numpy scikit-learn requests kaggle pyarrow
+
+    - name: Configure Kaggle API Token & Run Predictive Pipeline
+      env:
+        KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+        KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+      run: |
+        # Reconstruct kaggle.json programmatically from Action Secrets
+        mkdir -p ~/.kaggle
+        echo "{"username":"$KAGGLE_USERNAME","key":"$KAGGLE_KEY"}" > ~/.kaggle/kaggle.json
+        chmod 600 ~/.kaggle/kaggle.json
+
+        # Execute the consolidated production forecast pipeline
+        python pipeline.py
