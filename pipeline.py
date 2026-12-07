@@ -27,7 +27,7 @@ def fetch_first_available(urls):
     last_err = None
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'SpaceWeatherResearchPipeline/2.1'})
+            req = urllib.request.Request(url, headers={'User-Agent': 'SpaceWeatherResearchPipeline/2.2'})
             with urllib.request.urlopen(req, timeout=30) as resp:
                 print('Fetched:', url)
                 return json.loads(resp.read().decode('utf-8'))
@@ -54,14 +54,14 @@ def pull_noaa_realtime():
     kp_df['Kp'] = pd.to_numeric(kp_df[kp_col], errors='coerce')
     daily_kp = kp_df.groupby('date').agg(kp_max=('Kp', 'max'), kp_mean=('Kp', 'mean')).reset_index()
 
-    plasma_raw = fetch_first_available(['https://services.swpc.noaa.gov/products/solar-wind/plasma-7-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/plasma-3-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/plasma-1-day.json', 'https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json'])
+    plasma_raw = fetch_first_available(['https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json', 'https://services.swpc.noaa.gov/products/solar-wind/plasma-7-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/plasma-3-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/plasma-1-day.json'])
     plasma_df = to_swpc_df(plasma_raw, {'proton_density': 'density', 'proton_speed': 'speed'})
     plasma_df['time_tag'] = pd.to_datetime(plasma_df['time_tag'], utc=True)
     plasma_df['date'] = plasma_df['time_tag'].dt.strftime('%Y-%m-%d')
     for col in ['density', 'speed']:
         plasma_df[col] = pd.to_numeric(plasma_df[col], errors='coerce')
 
-    mag_raw = fetch_first_available(['https://services.swpc.noaa.gov/products/solar-wind/mag-7-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/mag-3-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/mag-1-day.json', 'https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json'])
+    mag_raw = fetch_first_available(['https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json', 'https://services.swpc.noaa.gov/products/solar-wind/mag-7-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/mag-3-day.json', 'https://services.swpc.noaa.gov/products/solar-wind/mag-1-day.json'])
     mag_df = to_swpc_df(mag_raw)
     mag_df['time_tag'] = pd.to_datetime(mag_df['time_tag'], utc=True)
     mag_df['date'] = mag_df['time_tag'].dt.strftime('%Y-%m-%d')
