@@ -29,7 +29,7 @@ CHART_PNG = os.path.join(STATS_DIR, 'forecast_chart.png')
 DIAG_PNG = os.path.join(STATS_DIR, 'validation_diagnostics.png')
 KAGGLE_STAGE = '/tmp/kaggle_space_weather_publish'
 CORE_FEATURES = ['kp_max', 'kp_mean', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean', 'sunspots', 'solar_flux', 'kp_avg_3', 'kp_avg_7', 'kp_avg_27', 'kp_27_days_ago', 'kp_change']
-EXTRA_FEATURES = ['bt_mean', 'bt_max', 'newell_mean', 'newell_max', 'newell_sum_3d', 'akasofu_mean', 'bz_south_frac', 'bz_south_int', 'bz_south_int_2d', 'bz_south_streak_mins', 'dp_dt_max', 'proton_temp_mean', 'temp_ratio_exp', 'plasma_beta_min', 'wind_change', 'wind_avg_3', 'wind_27_days_ago', 'bz_27_days_ago', 'kp_rec_max_26_28', 'newell_avg_2', 'coupling_trend', 'density_spike', 'ap_daily', 'kp_std', 'kp_1m_max', 'kp_last_3h_mean', 'storm_streak_days', 'days_since_last_storm', 'dst_min', 'dst_mean', 'dst_change', 'dst_recovery', 'log_xray_max', 'log_xray_mean', 'flare_m_plus_mins', 'log_xray_lag1', 'radio_burst_count', 'log_proton_10mev_max', 'log_electron_2mev_max', 'aurora_hemi_power_gw', 'noaa_g1_prob', 'sin_doy', 'cos_doy', 'semiannual_rm', 'kp_2_days_ago', 'cme_transit_hours', 'fast_wind_hours', 'shock_proxy', 'bz_min_2d']
+EXTRA_FEATURES = ['bt_mean', 'bt_max', 'newell_mean', 'newell_max', 'newell_sum_3d', 'akasofu_mean', 'bz_south_frac', 'bz_south_int', 'bz_south_int_2d', 'bz_south_streak_mins', 'dp_dt_max', 'proton_temp_mean', 'temp_ratio_exp', 'plasma_beta_min', 'wind_change', 'wind_avg_3', 'wind_27_days_ago', 'bz_27_days_ago', 'kp_rec_max_26_28', 'newell_avg_2', 'coupling_trend', 'density_spike', 'ap_daily', 'kp_std', 'kp_1m_max', 'kp_last_3h_mean', 'storm_streak_days', 'days_since_last_storm', 'dst_min', 'dst_mean', 'dst_change', 'dst_recovery', 'log_xray_max', 'log_xray_mean', 'flare_m_plus_mins', 'log_xray_lag1', 'radio_burst_count', 'log_proton_10mev_max', 'log_electron_2mev_max', 'aurora_hemi_power_gw', 'noaa_g1_prob', 'sin_doy', 'cos_doy', 'semiannual_rm', 'kp_2_days_ago', 'cme_transit_hours', 'fast_wind_hours', 'shock_proxy', 'bz_min_2d', 'bz_south_2d_sum', 'newell_2d_sum', 'alfven_shock_idx', 'clock_sin2_mean', 'kp_momentum_3d', 'dst_min_2d', 'flare_m_prob', 'flare_x_prob']
 FEATURE_COLS = CORE_FEATURES + EXTRA_FEATURES
 KP_TO_AP = {0: 0, 1: 4, 2: 7, 3: 15, 4: 27, 5: 48, 6: 80, 7: 140, 8: 240, 9: 400}
 def fetch_first_available(urls):
@@ -69,10 +69,14 @@ def _fetch_omni_year(yr):
         sh = np.abs(np.sin(clk / 2.0))
         raw['nw'] = np.where(valid_bz & raw['spd'].notna(), (raw['spd'].clip(lower=0)**(4/3)) * (bt_p**(2/3)) * (sh**(8/3)), np.nan)
         raw['ak'] = np.where(raw['bt'].notna() & raw['spd'].notna(), raw['spd'].clip(lower=0) * (raw['bt']**2) * (sh**4), np.nan)
+        raw['fwh'] = np.where(raw['spd'] >= 500.0, 1.0, 0.0)
+        raw['prs'] = 1.6726e-6 * raw['dens'] * (raw['spd'] ** 2)
+        raw['elc'] = raw['spd'] * raw['bz_si'] * 1e-3
+        raw['cs2'] = np.where(valid_bz, sh ** 2, np.nan)
         p_mag = ((raw['bt'] * 1e-9) ** 2) / (2.0 * 1.256637e-6)
         p_th = (raw['dens'] * 1e6) * 1.380649e-23 * raw['ptemp']
         raw['beta'] = np.where((p_mag > 0) & p_th.notna(), p_th / p_mag, np.nan)
-        g = raw.groupby('date', as_index=False).agg(bt_m=('bt', 'mean'), bt_x=('bt', 'max'), bz_sf=('bz_s5', 'mean'), bz_si=('bz_si', 'sum'), nw_m=('nw', 'mean'), nw_x=('nw', 'max'), ak_m=('ak', 'mean'), pt_m=('ptemp', 'mean'), beta_min=('beta', 'min'), ap_m=('ap', 'mean'), dst_x=('dst', 'min'), dst_m=('dst', 'mean'), dst_last=('dst', 'last'), p10_max=('p10', 'max'))
+        g = raw.groupby('date', as_index=False).agg(bt_m=('bt', 'mean'), bt_x=('bt', 'max'), bz_sf=('bz_s5', 'mean'), bz_si=('bz_si', 'sum'), nw_m=('nw', 'mean'), nw_x=('nw', 'max'), ak_m=('ak', 'mean'), pt_m=('ptemp', 'mean'), beta_min=('beta', 'min'), ap_m=('ap', 'mean'), dst_x=('dst', 'min'), dst_m=('dst', 'mean'), dst_last=('dst', 'last'), p10_max=('p10', 'max'), fwh_s=('fwh', 'sum'), prs_x=('prs', 'max'), elc_x=('elc', 'max'), cs2_m=('cs2', 'mean'))
         g['dst_r'] = g['dst_last'] - g['dst_x']
         g['lp10'] = np.where(g['p10_max'].notna(), np.log10(g['p10_max'].clip(lower=1e-3)), np.nan)
         return g.drop(columns=['dst_last', 'p10_max'])
@@ -90,7 +94,7 @@ def backfill_omni2_daily(hist_df):
         if not parts: return hist_df
         omni_df = pd.concat(parts, ignore_index=True).drop_duplicates('date')
         out = hist_df.merge(omni_df, on='date', how='left')
-        pairs = [('bt_mean', 'bt_m'), ('bt_max', 'bt_x'), ('bz_south_frac', 'bz_sf'), ('bz_south_int', 'bz_si'), ('newell_mean', 'nw_m'), ('newell_max', 'nw_x'), ('akasofu_mean', 'ak_m'), ('proton_temp_mean', 'pt_m'), ('plasma_beta_min', 'beta_min'), ('ap_daily', 'ap_m'), ('dst_min', 'dst_x'), ('dst_mean', 'dst_m'), ('dst_recovery', 'dst_r'), ('log_proton_10mev_max', 'lp10')]
+        pairs = [('bt_mean', 'bt_m'), ('bt_max', 'bt_x'), ('bz_south_frac', 'bz_sf'), ('bz_south_int', 'bz_si'), ('newell_mean', 'nw_m'), ('newell_max', 'nw_x'), ('akasofu_mean', 'ak_m'), ('proton_temp_mean', 'pt_m'), ('plasma_beta_min', 'beta_min'), ('ap_daily', 'ap_m'), ('dst_min', 'dst_x'), ('dst_mean', 'dst_m'), ('dst_recovery', 'dst_r'), ('log_proton_10mev_max', 'lp10'), ('fast_wind_hours', 'fwh_s'), ('pressure_max', 'prs_x'), ('electric_max', 'elc_x'), ('clock_sin2_mean', 'cs2_m')]
         for tgt, src in pairs:
             if tgt not in out.columns: out[tgt] = np.nan
             out[tgt] = pd.to_numeric(out[tgt], errors='coerce').combine_first(out[src])
@@ -116,14 +120,14 @@ def pull_noaa_realtime():
         kp1m['est_kp'] = pd.to_numeric(kp1m['estimated_kp' if 'estimated_kp' in kp1m.columns else 'kp'], errors='coerce')
         daily_kp = daily_kp.merge(kp1m.groupby('date').agg(kp_1m_max=('est_kp', 'max')).reset_index(), on='date', how='left')
     except Exception as e: print('1m Kp skip:', e)
-    plasma_df = to_swpc_df(fetch_first_available([b_sw + '/json/rtsw/rtsw_wind_1m.json', b_sw + '/products/solar-wind/plasma-7-day.json', b_sw + '/products/solar-wind/plasma-3-day.json']), {'proton_density': 'density', 'proton_speed': 'speed', 'proton_temperature': 'temperature'})
+    plasma_df = to_swpc_df(fetch_first_available([b_sw + '/products/solar-wind/plasma-7-day.json', b_sw + '/products/solar-wind/plasma-3-day.json', b_sw + '/json/rtsw/rtsw_wind_1m.json']), {'proton_density': 'density', 'proton_speed': 'speed', 'proton_temperature': 'temperature'})
     plasma_df['time_tag'] = pd.to_datetime(plasma_df['time_tag'], utc=True)
     plasma_df['date'] = plasma_df['time_tag'].dt.strftime('%Y-%m-%d')
     for col in ['density', 'speed', 'temperature']: plasma_df[col] = pd.to_numeric(plasma_df[col], errors='coerce') if col in plasma_df.columns else np.nan
     plasma_df.loc[(plasma_df['speed'] < 180) | (plasma_df['speed'] > 2500), 'speed'] = np.nan
     plasma_df.loc[(plasma_df['density'] <= 0) | (plasma_df['density'] > 250), 'density'] = np.nan
     plasma_df.loc[(plasma_df['temperature'] <= 0) | (plasma_df['temperature'] > 1e7), 'temperature'] = np.nan
-    mag_df = to_swpc_df(fetch_first_available([b_sw + '/json/rtsw/rtsw_mag_1m.json', b_sw + '/products/solar-wind/mag-7-day.json', b_sw + '/products/solar-wind/mag-3-day.json']))
+    mag_df = to_swpc_df(fetch_first_available([b_sw + '/products/solar-wind/mag-7-day.json', b_sw + '/products/solar-wind/mag-3-day.json', b_sw + '/json/rtsw/rtsw_mag_1m.json']))
     mag_df['time_tag'] = pd.to_datetime(mag_df['time_tag'], utc=True)
     mag_df['date'] = mag_df['time_tag'].dt.strftime('%Y-%m-%d')
     for col in ['bx_gsm', 'by_gsm', 'bz_gsm', 'bt']: mag_df[col] = pd.to_numeric(mag_df[col], errors='coerce') if col in mag_df.columns else np.nan
@@ -148,6 +152,7 @@ def pull_noaa_realtime():
     bt_perp = np.hypot(sw['by_gsm'].fillna(0.0), sw['bz_gsm'].fillna(0.0))
     clock = np.arctan2(sw['by_gsm'].fillna(0.0), sw['bz_gsm'].fillna(0.0))
     sin_half = np.abs(np.sin(clock / 2.0))
+    sw['clock_s2'] = np.where(valid_mag, sin_half ** 2, np.nan)
     sw['newell'] = np.where(valid_mag & sw['speed'].notna(), (sw['speed'].clip(lower=0)**(4/3)) * (bt_perp**(2/3)) * (sin_half**(8/3)), np.nan)
     sw['akasofu'] = np.where(valid_mag & sw['speed'].notna(), sw['speed'].clip(lower=0) * (sw['bt'].fillna(0.0)**2) * (sin_half**4), np.nan)
     sw['bz_south_dt'] = sw['bz_south'] * sw['dt_min']
@@ -231,6 +236,14 @@ def pull_noaa_realtime():
             hemi_gw = float(np.sum([c[2] for c in coords if len(c) >= 3])) * 0.0025
             merged.loc[merged['date'] == obs_t, 'aurora_hemi_power_gw'] = round(hemi_gw, 2)
     except Exception as e: print('OVATION aurora skip:', e)
+    try:
+        fp = pd.DataFrame(fetch_first_available([b_sw + '/json/solar_probabilities.json']))
+        if not fp.empty and 'date' in fp.columns:
+            fp['date'] = pd.to_datetime(fp['date']).dt.strftime('%Y-%m-%d')
+            fp['flare_m_prob'] = pd.to_numeric(fp.get('m_class_1_day', np.nan), errors='coerce') / 100.0
+            fp['flare_x_prob'] = pd.to_numeric(fp.get('x_class_1_day', np.nan), errors='coerce') / 100.0
+            merged = merged.merge(fp[['date', 'flare_m_prob', 'flare_x_prob']].drop_duplicates('date'), on='date', how='left')
+    except Exception as e: print('Solar probabilities skip:', e)
     return merged
 def pull_noaa_benchmarks():
     kp_map, g1_map = {}, {}
