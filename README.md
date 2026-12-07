@@ -12,7 +12,7 @@
 
 <!-- LIVE_FORECAST_START -->
 ### Latest Operational Forecast (`2026-12-08`)
-- **Storm Probability (`Kp >= 5.0`):** `36.12%` (**MODERATE** | Alert Threshold: `16.8%`)
+- **Storm Probability (`Kp >= 5.0`):** `37.51%` (**MODERATE** | Alert Threshold: `16.8%`)
 - **Expanding-Window Validation:** ROC-AUC `0.782` | PR-AUC `0.326` | Brier Skill `+0.133` | ECE `0.024`
-- **Last Updated (UTC):** `2026-12-07T22:27:56Z`
+- **Last Updated (UTC):** `2026-12-07T22:30:34Z`
 <!-- LIVE_FORECAST_END -->
