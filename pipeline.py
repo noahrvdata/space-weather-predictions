@@ -253,10 +253,85 @@ def sync_kaggle(forecasts_df):
     forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, 'latest_forecasts.csv'), index=False)
     if os.path.exists(DATASET_CSV):
         shutil.copy2(DATASET_CSV, os.path.join(KAGGLE_STAGE, 'space_weather_dataset.csv'))
-    meta = {'title': 'Space Weather Daily Predictions', 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}]}
+    if os.path.exists(METRICS_CSV):
+        shutil.copy2(METRICS_CSV, os.path.join(KAGGLE_STAGE, 'model_metrics_history.csv'))
+    desc_lines = [
+        '## Daily Geomagnetic Storm Probability & Solar Wind Dataset',
+        '',
+        'Updated daily at **14:00 UTC (6:00 AM PT)** via an automated pipeline combining **NASA OMNI2** historical archives with **NOAA SWPC** real-time solar wind, interplanetary magnetic field (IMF), planetary Kp, and F10.7 cm solar radio flux feeds.',
+        '',
+        '### Risk Thresholds (Next-Day Kp >= 5.0 / G1+ Storm)',
+        '- **LOW**: Probability < 11%',
+        '- **MODERATE**: Probability 11% to 49.9%',
+        '- **HIGH**: Probability >= 50%',
+        '',
+        '### Key Physics & Solar Features',
+        '- **IMF & Coupling**: `bz_mean`, `bz_min`, total field `bt_mean`/`bt_max`, `electric_max` ($v B_s$), Akasofu-style `coupling_mean` ($v B_s^2$), and `newell_mean` ($v^{4/3} B_T^{2/3} \\sin^{8/3}(\\theta_c/2)$).',
+        '- **Solar Wind Plasma**: `wind_mean`, `wind_max` (km/s), `density_mean`, `density_max` (p/cm^3), and dynamic `pressure_max` (nPa).',
+        '- **Geomagnetic & Solar Cycle Memory**: Rolling 3-, 7-, and 27-day Kp averages (`kp_avg_3`, `kp_avg_7`, `kp_avg_27`), Carrington rotation lag (`kp_27_days_ago`), `solar_flux` (F10.7), and `sunspots`.',
+        '',
+        '### Source Code & Live Chart',
+        'Full open-source pipeline and live 30-day forecast chart: https://github.com/noahrvdata/space-weather-predictions'
+    ]
+    f_cols = [
+        {'name': 'forecast_date', 'description': 'Target UTC date (YYYY-MM-DD) for the next-day storm prediction', 'type': 'string'},
+        {'name': 'actual_storm', 'description': 'Observed binary outcome (1 if next-day Kp max >= 5.0, 0 otherwise, NaN if pending)', 'type': 'number'},
+        {'name': 'probability', 'description': 'Predicted probability (0 to 1) of a G1+ geomagnetic storm (Kp >= 5.0)', 'type': 'number'},
+        {'name': 'predicted_storm', 'description': 'Binary storm alert flag (1 if probability >= 0.11, else 0)', 'type': 'number'},
+        {'name': 'risk_level', 'description': 'Categorical alert tier: LOW (<11%), MODERATE (11%-50%), or HIGH (>=50%)', 'type': 'string'},
+        {'name': 'updated_utc', 'description': 'UTC timestamp when the forecast row was generated', 'type': 'string'}
+    ]
+    d_cols = [
+        {'name': 'date', 'description': 'Observation UTC date (YYYY-MM-DD)', 'type': 'string'},
+        {'name': 'kp_max', 'description': 'Daily maximum planetary Kp index (0-9 scale)', 'type': 'number'},
+        {'name': 'kp_mean', 'description': 'Daily mean planetary Kp index', 'type': 'number'},
+        {'name': 'wind_mean', 'description': 'Daily mean solar wind bulk speed (km/s)', 'type': 'number'},
+        {'name': 'wind_max', 'description': 'Daily maximum solar wind bulk speed (km/s)', 'type': 'number'},
+        {'name': 'bz_mean', 'description': 'Daily mean GSM Z-component of the IMF (nT)', 'type': 'number'},
+        {'name': 'bz_min', 'description': 'Daily minimum (most southward) GSM Bz (nT)', 'type': 'number'},
+        {'name': 'bt_mean', 'description': 'Daily mean total interplanetary magnetic field magnitude Bt (nT)', 'type': 'number'},
+        {'name': 'bt_max', 'description': 'Daily maximum total interplanetary magnetic field magnitude Bt (nT)', 'type': 'number'},
+        {'name': 'density_mean', 'description': 'Daily mean solar wind proton density (protons/cm^3)', 'type': 'number'},
+        {'name': 'density_max', 'description': 'Daily maximum solar wind proton density (protons/cm^3)', 'type': 'number'},
+        {'name': 'pressure_max', 'description': 'Daily maximum solar wind dynamic flow pressure (nPa)', 'type': 'number'},
+        {'name': 'electric_max', 'description': 'Daily maximum southward convective electric field v*Bs (mV/m)', 'type': 'number'},
+        {'name': 'coupling_mean', 'description': 'Daily mean v*Bs^2 solar-wind magnetosphere coupling proxy', 'type': 'number'},
+        {'name': 'newell_mean', 'description': 'Daily mean Newell universal solar-wind coupling function dPhi_MP/dt', 'type': 'number'},
+        {'name': 'sunspots', 'description': 'Daily international sunspot number', 'type': 'number'},
+        {'name': 'solar_flux', 'description': 'Daily 10.7 cm solar radio flux F10.7 (sfu)', 'type': 'number'},
+        {'name': 'kp_avg_3', 'description': '3-day trailing rolling mean of kp_max', 'type': 'number'},
+        {'name': 'kp_avg_7', 'description': '7-day trailing rolling mean of kp_max', 'type': 'number'},
+        {'name': 'kp_avg_27', 'description': '27-day (1 Carrington rotation) trailing rolling mean of kp_max', 'type': 'number'},
+        {'name': 'kp_27_days_ago', 'description': 'kp_max lagged by 27 days to capture recurrent coronal hole streams', 'type': 'number'},
+        {'name': 'kp_change', 'description': 'Day-over-day change in kp_max', 'type': 'number'},
+        {'name': 'storm', 'description': 'Target label: 1.0 if next-day kp_max >= 5.0, 0.0 otherwise', 'type': 'number'},
+        {'name': 'forecast_date', 'description': 'Next-day target UTC date (date + 1 day)', 'type': 'string'}
+    ]
+    m_cols = [
+        {'name': 'run_utc', 'description': 'UTC timestamp of model evaluation run', 'type': 'string'},
+        {'name': 'train_rows', 'description': 'Number of labeled historical daily rows used for training/validation', 'type': 'number'},
+        {'name': 'roc_auc', 'description': 'Out-of-time validation ROC-AUC score', 'type': 'number'},
+        {'name': 'avg_precision', 'description': 'Out-of-time validation Precision-Recall AUC (Average Precision)', 'type': 'number'},
+        {'name': 'brier_score', 'description': 'Validation Brier score (lower is better)', 'type': 'number'},
+        {'name': 'brier_skill_score', 'description': 'Brier Skill Score relative to climatology (>0 beats baseline)', 'type': 'number'},
+        {'name': 'ece', 'description': 'Expected Calibration Error across 10 probability bins (lower is better)', 'type': 'number'}
+    ]
+    meta = {
+        'title': 'Space Weather Daily Predictions',
+        'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities, solar wind physics & model calibration metrics',
+        'description': chr(10).join(desc_lines),
+        'id': f'{user}/space-weather-daily-predictions',
+        'licenses': [{'name': 'CC0-1.0'}],
+        'keywords': ['earth and nature', 'astronomy', 'time series analysis', 'weather and climate', 'gradient boosting'],
+        'resources': [
+            {'path': 'latest_forecasts.csv', 'description': 'Rolling daily next-day geomagnetic storm probabilities and risk tiers', 'schema': {'fields': f_cols}},
+            {'path': 'space_weather_dataset.csv', 'description': 'Full historical and real-time daily solar wind, IMF, and Kp feature table', 'schema': {'fields': d_cols}},
+            {'path': 'model_metrics_history.csv', 'description': 'Time-series log of validation ROC-AUC, PR-AUC, Brier Skill Score, and ECE', 'schema': {'fields': m_cols}}
+        ]
+    }
     with open(os.path.join(KAGGLE_STAGE, 'dataset-metadata.json'), 'w') as f:
         json.dump(meta, f, indent=2)
-    msg = 'Daily forecast update ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    msg = 'Daily forecast & metadata update ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
     res = subprocess.run(['kaggle', 'datasets', 'version', '-p', KAGGLE_STAGE, '-m', msg, '--dir-mode', 'zip'], capture_output=True, text=True)
     print('KAGGLE VERSION STDOUT:', res.stdout)
     print('KAGGLE VERSION STDERR:', res.stderr)
@@ -266,6 +341,7 @@ def sync_kaggle(forecasts_df):
         print('KAGGLE CREATE STDERR:', res2.stderr)
         if res2.returncode != 0:
             raise RuntimeError(f'Kaggle sync failed: {res.stderr} | {res2.stderr}')
+
 if __name__ == '__main__':
     df = update_dataset()
     forecasts = train_and_forecast(df)
