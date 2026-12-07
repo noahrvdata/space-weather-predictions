@@ -15,7 +15,7 @@ try:
     import requests
     from requests.adapters import HTTPAdapter
     _SESSION = requests.Session()
-    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.2"})
+    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.3"})
     _ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=12, max_retries=2)
     _SESSION.mount("https://", _ADAPTER)
     _SESSION.mount("http://", _ADAPTER)
@@ -23,7 +23,7 @@ except Exception:
     _SESSION = None
 
 from sklearn.preprocessing import RobustScaler
-from sklearn.calibration import CalibratedClassifierCV, calibration_curve
+from sklearn.calibration import calibration_curve
 from sklearn.impute import SimpleImputer
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
@@ -51,7 +51,7 @@ def fetch_first_available(urls):
         try:
             if _SESSION is not None:
                 r = _SESSION.get(url, timeout=25); r.raise_for_status(); print("Fetched:", url); return r.json()
-            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.2"})
+            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.3"})
             with urllib.request.urlopen(req, timeout=25) as resp: print("Fetched:", url); return json.loads(resp.read().decode("utf-8"))
         except Exception as e: last_err = e
     raise RuntimeError(f"All endpoints failed: {last_err}")
@@ -151,7 +151,7 @@ def merge_nasa_donki(df):
                     if mc <= obs_str:
                         pr = 0.5 if (is_gb or off != 0) else 1.0
                         d_p[obs_str] = max(d_p.get(obs_str, 0.0), pr); d_s[obs_str] = max(d_s.get(obs_str, 0.0), spd); d_k[obs_str] = max(d_k.get(obs_str, 0.0), ekp)
-    m_q = df["date"] >= q_start.strftime("%Y-%m-%d")
+    w_s = q_start if need_full else (now_d - pd.Timedelta(days=10)); m_q = df["date"] >= w_s.strftime("%Y-%m-%d")
     for col, mp in [("donki_cme_arrival_prob", d_p), ("donki_cme_max_speed", d_s), ("donki_enlil_kp_max", d_k)]: df.loc[m_q, col] = df.loc[m_q, "date"].map(mp).fillna(0.0)
     print("Merged NASA DONKI WSA-Enlil across", int(df["donki_cme_arrival_prob"].notna().sum()), "rows"); return df
 def pull_noaa_realtime():
@@ -183,7 +183,7 @@ def pull_noaa_realtime():
     sw["electric"] = sw["speed"] * sw["bz_south"] * 1e-3; sw["coupling"] = sw["speed"] * (sw["bz_south"] ** 2); bt_perp = np.hypot(sw["by_gsm"].fillna(0.0), sw["bz_gsm"].fillna(0.0)); sin_h = np.abs(np.sin(np.arctan2(sw["by_gsm"].fillna(0.0), sw["bz_gsm"].fillna(0.0)) / 2.0)); sw["clock_s2"] = np.where(valid_mag, sin_h ** 2, np.nan)
     sw["newell"] = np.where(valid_mag & sw["speed"].notna(), (sw["speed"].clip(lower=0)**(4/3)) * (bt_perp**(2/3)) * (sin_h**(8/3)), np.nan); sw["akasofu"] = np.where(valid_mag & sw["speed"].notna(), sw["speed"].clip(lower=0) * (sw["bt"].fillna(0.0)**2) * (sin_h**4), np.nan); sw["bz_south_dt"] = sw["bz_south"] * sw["dt_min"]; sw["fast_wind_dt"] = np.where(sw["speed"] >= 500.0, sw["dt_min"], 0.0); sw["ma"] = np.where((sw["bt"] > 0.1) & sw["density"].notna() & sw["speed"].notna(), (sw["speed"] * np.sqrt(sw["density"].clip(lower=0.0))) / (21.812 * sw["bt"]), np.nan).clip(0.1, 100.0); sw["hr"] = sw["time_tag"].dt.floor("h"); hr_sd = sw.groupby(["date", "hr"])[["bx_gsm", "by_gsm", "bz_gsm"]].std(); hr_sb = np.sqrt((hr_sd**2).sum(axis=1, min_count=3)).groupby(level=0).mean().rename("imf_sigma_b_mean").reset_index()
     daily_sw = sw.groupby("date").agg(wind_mean=("speed", "mean"), wind_max=("speed", "max"), bz_mean=("bz_gsm", "mean"), bz_min=("bz_gsm", "min"), bz_south_frac=("bz_strong_s", "mean"), bz_south_int=("bz_south_dt", "sum"), bz_south_streak_mins=("south_streak", "max"), bt_mean=("bt", "mean"), bt_max=("bt", "max"), density_mean=("density", "mean"), density_max=("density", "max"), pressure_max=("pressure", "max"), dp_dt_max=("dp_dt", "max"), proton_temp_mean=("temperature", "mean"), plasma_beta_min=("plasma_beta", "min"), electric_max=("electric", "max"), coupling_mean=("coupling", "mean"), newell_mean=("newell", "mean"), newell_max=("newell", "max"), akasofu_mean=("akasofu", "mean"), fast_wind_hours=("fast_wind_dt", "sum"), clock_sin2_mean=("clock_s2", "mean"), alfven_mach_min=("ma", "min"), alfven_mach_mean=("ma", "mean")).reset_index().merge(hr_sb, on="date", how="left")
-    daily_sw["fast_wind_hours"] /= 60.0; daily_sw["bz_south_int"] /= 60.0
+    daily_sw["fast_wind_hours"] /= 60.0; daily_sw["bz_south_int"] /= 60.0; _oh=daily_sw["date"].map(sw.groupby("date")["dt_min"].sum().div(60.0)); _sc=np.where((_oh>=6.0)&(_oh<22.0),24.0/_oh.clip(lower=6.0),1.0); daily_sw["fast_wind_hours"]=(daily_sw["fast_wind_hours"]*_sc).clip(upper=24.0); daily_sw["bz_south_int"]*=_sc
     flux_df = pd.DataFrame(res["flux"]); flux_df["date"] = pd.to_datetime(flux_df["time_tag"]).dt.strftime("%Y-%m-%d"); flux_df["flux"] = pd.to_numeric(flux_df["flux"], errors="coerce"); merged = daily_kp.merge(daily_sw, on="date", how="left").merge(flux_df.groupby("date").agg(solar_flux=("flux", "mean")).reset_index(), on="date", how="left"); merged["sunspots"] = np.nan
     if res["reg"]:
         reg_df = pd.DataFrame(res["reg"])
@@ -312,9 +312,6 @@ def optimize_blend_weights(y_true, p_list):
     res = minimize(loss, np.array([0.34, 0.33, 0.33]), bounds=[(0.01, 1.0), (0.01, 1.0), (0.01, 1.0)])
     w = res.x / np.sum(res.x)
     return tuple(float(round(x, 4)) for x in w)
-def predict_ensemble(models, X_df, weights=(0.55, 0.30, 0.15)):
-    m_hgb, m_et, m_lr = models
-    return weights[0] * m_hgb.predict_proba(X_df)[:, 1] + weights[1] * m_et.predict_proba(X_df)[:, 1] + weights[2] * m_lr.predict_proba(X_df)[:, 1]
 def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     obs_aligned = df[['forecast_date', 'wind_max', 'bz_min', 'dst_min']].drop_duplicates(subset=['forecast_date'], keep='last').copy()
     obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
@@ -399,44 +396,69 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     print('Saved operational and diagnostic charts:', CHART_PNG, DIAG_PNG)
 
 def update_readme(latest, metrics, thr):
-    rd_path = os.path.join(BASE_DIR, 'README.md')
+    rd_path = os.path.join(BASE_DIR,"README.md")
     if not os.path.exists(rd_path): return
-    txt = open(rd_path, 'r', encoding='utf-8').read()
-    f_date, prob, risk = str(latest['forecast_date']), float(latest['probability']), str(latest['risk_level'])
-    upd = str(latest.get('updated_utc', datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
-    block = f'<!-- LIVE_FORECAST_START -->\n### Latest Operational Forecast (`{f_date}`)\n- **Storm Probability (`Kp >= 5.0`):** `{prob:.2%}` (**{risk}** | Alert Threshold: `{thr:.1%}`)\n- **Expanding-Window Validation:** ROC-AUC `{metrics["roc_auc"]:.3f}` | PR-AUC `{metrics["avg_precision"]:.3f}` | Brier Skill `{metrics["brier_skill_score"]:+.3f}` | ECE `{metrics["ece"]:.3f}`\n- **Last Updated (UTC):** `{upd}`\n<!-- LIVE_FORECAST_END -->'
-    if '<!-- LIVE_FORECAST_START -->' in txt and '<!-- LIVE_FORECAST_END -->' in txt:
-        txt = re.sub(r'<!-- LIVE_FORECAST_START -->.*?<!-- LIVE_FORECAST_END -->', block, txt, flags=re.S)
-    else:
-        txt = txt.rstrip() + '\n\n' + block + '\n'
-    open(rd_path, 'w', encoding='utf-8').write(txt)
+    txt = open(rd_path,encoding="utf-8").read()
+    f_d = str(latest["forecast_date"])
+    pr = float(latest["probability"])
+    rk = str(latest["risk_level"])
+    upd = str(latest.get("updated_utc", datetime.now(timezone.utc) .strftime("%Y-%m-%dT%H:%M:%SZ")))
+    live_s = ""
+    if os.path.exists(FORECASTS_CSV):
+        try:
+            fc = pd.read_csv(FORECASTS_CSV)
+            v = fc.dropna(subset=["actual_storm", "probability","noaa_swpc_g1_prob"])
+            if len(v) >= 30:
+                bm = brier_score_loss( v["actual_storm"],v["probability"])
+                bn = brier_score_loss( v["actual_storm"],v["noaa_swpc_g1_prob"])
+                live_s = f"\n- **Live Head-to-Head ({len(v)}d Brier):** Model `{bm:.4f}` vs. NOAA SWPC `{bn:.4f}`"
+        except Exception: pass
+    block = f"<!-- LIVE_FORECAST_START -->\n### Latest Operational Forecast (`{f_d}`)\n- **Storm Probability (`Kp >= 5.0`):** `{pr:.2%}` (**{rk}** | Alert Thr: `{thr:.1%}`)\n- **Expanding-Window OOF:** ROC-AUC `{metrics['roc_auc']:.3f}` | PR-AUC `{metrics['avg_precision']:.3f}` | BSS `{metrics['brier_skill_score']:+.3f}` | ECE `{metrics['ece']:.3f}`{live_s}\n- **Last Updated (UTC):** `{upd}`\n<!-- LIVE_FORECAST_END -->"
+    s_t = "<!-- LIVE_FORECAST_START -->"
+    e_t = "<!-- LIVE_FORECAST_END -->"
+    if s_t in txt and e_t in txt:
+        txt=re.sub(s_t+".*?"+e_t,block,txt,flags=re.S)
+    else: txt = txt.rstrip()+"\n\n"+block+"\n"
+    open(rd_path,"w",encoding="utf-8").write(txt)
 
 def send_alerts(latest, thr):
-    risk, f_date, prob = str(latest['risk_level']), str(latest['forecast_date']), float(latest['probability'])
-    noaa_g1 = latest.get('noaa_swpc_g1_prob', np.nan)
-    noaa_txt = f' | NOAA G1+: {float(noaa_g1):.1%}' if pd.notna(noaa_g1) else ''
-    triggered = (prob >= thr) or (risk in ('MODERATE', 'HIGH'))
-    title = f'Space Weather Alert: {risk} Storm Risk ({prob:.1%}) for {f_date}'
-    body = f'Forecast Date: {f_date} | Risk: {risk} | Ensemble Prob: {prob:.2%} (Thr: {thr:.1%}, Kp >= 5.0){noaa_txt}'
-    gh_out = os.environ.get('GITHUB_OUTPUT')
-    if gh_out:
-        with open(gh_out, 'a') as f:
-            f.write(f'alert_triggered={str(triggered).lower()}' + chr(10) + f'alert_title={title}' + chr(10) + f'alert_body={body}' + chr(10))
-    webhook = os.environ.get('ALERT_WEBHOOK_URL', '').strip()
-    if triggered and webhook:
-        if 'ntfy.sh' in webhook or '/ntfy' in webhook:
-            prio = 'urgent' if risk == 'HIGH' else 'high'
-            tags = 'rotating_light,zap' if risk == 'HIGH' else 'warning,sunny'
-            hdrs = {'Title': title, 'Priority': prio, 'Tags': tags, 'Click': 'https://github.com/noahrvdata/space-weather-predictions', 'User-Agent': 'SpaceWeatherAlert/2.0'}
-            payload = body.encode('utf-8')
+    rk = str(latest["risk_level"])
+    f_d = str(latest["forecast_date"])
+    pr = float(latest["probability"])
+    ng = latest.get("noaa_swpc_g1_prob",np.nan)
+    nt = f" | NOAA G1+: {float(ng):.1%}" if pd.notna(ng) else ""
+    trig = (pr>=thr) or (rk in ("MODERATE","HIGH"))
+    ti = f"Space Weather Alert: {rk} Storm Risk ({pr:.1%}) for {f_d}"
+    bd = f"Forecast Date: {f_d} | Risk: {rk} | Ensemble Prob: {pr:.2%} (Thr: {thr:.1%}, Kp >= 5.0){nt}"
+    gh = os.environ.get("GITHUB_OUTPUT")
+    if gh:
+        with open(gh,"a") as f:
+            f.write(f"alert_triggered={str(trig).lower()}"+chr(10)+f"alert_title={ti}"+chr(10)+f"alert_body={bd}"+chr(10))
+    wh=os.environ.get("ALERT_WEBHOOK_URL","").strip()
+    if trig and wh:
+        st_p=os.path.join(STATS_DIR,"last_alert.json")
+        rnk={"LOW":0,"MODERATE":1,"HIGH":2}
+        if os.path.exists(st_p):
+            try:
+                pv=json.load(open(st_p,encoding="utf-8"))
+                if pv.get("forecast_date")==f_d and rnk.get(rk,0)<=rnk.get(pv.get("risk_level"),0):
+                    print("Alert already sent:",f_d,rk); return
+            except Exception: pass
+        if "ntfy.sh" in wh or "/ntfy" in wh:
+            po="urgent" if rk=="HIGH" else "high"
+            tg="rotating_light,zap" if rk=="HIGH" else "warning,sunny"
+            hd={"Title":ti,"Priority":po,"Tags":tg,"Click":"https://github.com/noahrvdata/space-weather-predictions","User-Agent":"SpaceWeatherAlert/2.0"}
+            pl = bd.encode("utf-8")
         else:
-            color = 16273737 if risk == 'HIGH' else 13801762
-            hdrs = {'Content-Type': 'application/json', 'User-Agent': 'SpaceWeatherAlert/2.0'}
-            payload = json.dumps({'text': f'**{title}**' + chr(10) + body, 'content': f'**{title}**', 'embeds': [{'title': title, 'description': body, 'color': color}]}).encode('utf-8')
-        req = urllib.request.Request(webhook, data=payload, headers=hdrs)
+            cl = 16273737 if rk=="HIGH" else 13801762
+            hd={"Content-Type":"application/json","User-Agent":"SpaceWeatherAlert/2.0"}
+            pl=json.dumps({"text":f"**{ti}**"+chr(10)+bd,"content":f"**{ti}**","embeds":[{"title":ti,"description":bd,"color":cl}]}).encode("utf-8")
+        req = urllib.request.Request(wh,pl,hd)
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp: print('Push/webhook alert sent, status:', resp.status)
-        except Exception as e: print('Push/webhook alert failed:', e)
+            with urllib.request.urlopen(req,timeout=15) as r:
+                print("Push/webhook alert sent, status:",r.status)
+                json.dump({"forecast_date":f_d, "risk_level":rk},open(st_p,"w",encoding="utf-8"))
+        except Exception as e: print("Alert failed:",e)
 def _logit_vec(p):
     pc=np.clip(np.asarray(p,float),1e-6,1-1e-6)
     return np.log(pc/(1-pc)).reshape(-1,1)
@@ -536,11 +558,11 @@ def sync_kaggle(forecasts_df):
     forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, 'latest_forecasts.csv'), index=False)
     for src, dst in [(DATASET_CSV, 'space_weather_dataset.csv'), (METRICS_CSV, 'model_metrics_history.csv'), (CHART_PNG, 'forecast_chart.png'), (DIAG_PNG, 'validation_diagnostics.png')]:
         if os.path.exists(src): shutil.copy2(src, os.path.join(KAGGLE_STAGE, dst))
-    desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a Brier-optimized 3-model calibrated ensemble (HistGradientBoosting + ExtraTrees + LogisticRegression) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, ICME magnetic cloud diagnostics (plasma beta, proton temperature ratio, Newell & Akasofu coupling), Kyoto Dst, GOES log X-ray/particle flux, OVATION auroral power, 27-day coronal hole recurrence, and official NOAA SWPC G1+ benchmarks.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < Optimal OOF Threshold | **MODERATE**: >= Optimal Threshold & < 50% | **HIGH**: >= 50%' + chr(10)*2 + 'Source code & live charts: https://github.com/noahrvdata/space-weather-predictions'
+    desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a Brier-optimized 3-model calibrated ensemble (HistGradientBoosting + ExtraTrees + LogisticRegression) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, ICME magnetic cloud diagnostics (plasma beta, proton temperature ratio, Newell & Akasofu coupling), Kyoto Dst, GOES log X-ray/particle flux, OVATION auroral power, 27-day coronal hole recurrence, and GFZ Hp30, NASA DONKI WSA-Enlil CME arrivals, IMF sigmaB/Alfven Mach, Platt-Logit calibration, and NOAA SWPC G1+ benchmarks.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < Optimal OOF Threshold | **MODERATE**: >= Optimal Threshold & < 50% | **HIGH**: >= 50%' + chr(10)*2 + 'Source code & live charts: https://github.com/noahrvdata/space-weather-predictions'
     f_cols = [{'name': 'forecast_date', 'description': 'Target UTC date (YYYY-MM-DD)', 'type': 'string'}, {'name': 'actual_storm', 'description': 'Observed binary outcome (1 if next-day Kp >= 5.0)', 'type': 'number'}, {'name': 'probability', 'description': 'Calibrated ensemble storm probability (0 to 1)', 'type': 'number'}, {'name': 'predicted_storm', 'description': 'Binary storm alert flag using optimal OOF F1 threshold', 'type': 'number'}, {'name': 'risk_level', 'description': 'LOW, MODERATE, or HIGH (>=50%)', 'type': 'string'}, {'name': 'noaa_swpc_kp_forecast', 'description': 'Official NOAA SWPC predicted max Kp benchmark', 'type': 'number'}, {'name': 'noaa_swpc_g1_prob', 'description': 'Official NOAA SWPC G1+ storm probability benchmark (0 to 1)', 'type': 'number'}, {'name': 'updated_utc', 'description': 'UTC generation timestamp', 'type': 'string'}]
     meta = {'title': 'Space Weather Daily Predictions', 'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities, Dst, ICME & solar wind data', 'description': desc, 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}], 'keywords': ['earth and nature', 'astronomy', 'time series analysis', 'weather and climate', 'gradient boosting'], 'resources': [{'path': 'latest_forecasts.csv', 'description': 'Daily next-day geomagnetic storm probabilities, risk tiers, and NOAA SWPC benchmarks', 'schema': {'fields': f_cols}}, {'path': 'space_weather_dataset.csv', 'description': 'Historical OMNI2-backfilled and real-time daily solar wind, ICME plasma beta/temp, Kyoto Dst, GOES X-ray/particle, OVATION aurora, and Kp features'}, {'path': 'model_metrics_history.csv', 'description': 'Expanding-window OOF ROC-AUC, PR-AUC, Brier Skill Score, ECE, optimal threshold & blend weights'}]}
     with open(os.path.join(KAGGLE_STAGE, 'dataset-metadata.json'), 'w') as f: json.dump(meta, f, indent=2)
-    msg = 'Add OMNI2 historical backfill, ICME plasma beta/temp, 27d recurrence & 3-model Brier blend ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    msg = 'v10.3: OMNI2/Hp30/DONKI + Platt-Logit ensemble ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
     res = subprocess.run(['kaggle', 'datasets', 'version', '-p', KAGGLE_STAGE, '-m', msg, '--dir-mode', 'zip'], capture_output=True, text=True)
     print('KAGGLE VERSION STDOUT:', res.stdout)
     print('KAGGLE VERSION STDERR:', res.stderr)
