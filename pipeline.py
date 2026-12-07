@@ -58,6 +58,7 @@ def fetch_first_available(urls):
 def fetch_optional(urls, label):
     try: return fetch_first_available(urls)
     except Exception as e: print(f"{label} skip:", e); return None
+
 def to_swpc_df(raw, rename_map=None):
     df = pd.DataFrame(raw[1:], columns=raw[0]) if isinstance(raw, list) and len(raw) > 1 and isinstance(raw[0], list) else pd.DataFrame(raw)
     return df.rename(columns=rename_map) if rename_map else df
@@ -261,28 +262,19 @@ def pull_noaa_realtime():
     return merged
 def pull_noaa_benchmarks():
     kp_map, g1_map = {}, {}
-    try:
-        raw = fetch_first_available(['https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json'])
-        fdf = to_swpc_df(raw)
-        fdf['forecast_date'] = pd.to_datetime(fdf['time_tag'], utc=True).dt.strftime('%Y-%m-%d')
-        fdf['kp'] = pd.to_numeric(fdf['kp'], errors='coerce')
-        kp_map = fdf.groupby('forecast_date')['kp'].max().to_dict()
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_kp = ex.submit(fetch_optional, ["https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json"], "NOAA Kp forecast benchmark")
+        f_sc = ex.submit(fetch_optional, ["https://services.swpc.noaa.gov/products/noaa-scales.json"], "NOAA scales benchmark")
+        raw_kp, scales = f_kp.result(), f_sc.result()
+    if raw_kp:
+        fdf = to_swpc_df(raw_kp); fdf["forecast_date"] = pd.to_datetime(fdf["time_tag"], utc=True).dt.strftime("%Y-%m-%d"); fdf["kp"] = pd.to_numeric(fdf["kp"], errors="coerce"); kp_map = fdf.groupby("forecast_date")["kp"].max().to_dict()
         for d_str, k_val in kp_map.items():
-            if pd.notna(k_val):
-                g1_map[d_str] = round(float(np.clip((k_val - 2.5) / 3.5, 0.01, 0.95)), 2)
-    except Exception as e: print('NOAA Kp forecast benchmark skip:', e)
-    try:
-        scales = fetch_first_available(['https://services.swpc.noaa.gov/products/noaa-scales.json'])
+            if pd.notna(k_val): g1_map[d_str] = round(float(np.clip((k_val - 2.5) / 3.5, 0.01, 0.95)), 2)
+    if isinstance(scales, dict):
         for _, entry in scales.items():
-            if isinstance(entry, dict) and 'DateStamp' in entry and 'G' in entry:
-                ds_dt = pd.to_datetime(str(entry['DateStamp']).strip(), errors='coerce')
-                ds = ds_dt.strftime('%Y-%m-%d') if pd.notna(ds_dt) else str(entry['DateStamp']).strip()[:10]
-                g_block = entry['G']
-                p_minor = pd.to_numeric(g_block.get('MinorProb', np.nan), errors='coerce')
-                p_major = pd.to_numeric(g_block.get('MajorProb', np.nan), errors='coerce')
-                if pd.notna(p_minor) or pd.notna(p_major):
-                    g1_map[ds] = round(float(np.nan_to_num(p_minor) + np.nan_to_num(p_major)) / 100.0, 4)
-    except Exception as e: print('NOAA scales benchmark skip:', e)
+            if isinstance(entry, dict) and "DateStamp" in entry and "G" in entry:
+                ds_dt = pd.to_datetime(str(entry["DateStamp"]).strip(), errors="coerce"); ds = ds_dt.strftime("%Y-%m-%d") if pd.notna(ds_dt) else str(entry["DateStamp"]).strip()[:10]; g_b = entry["G"]; pm = pd.to_numeric(g_b.get("MinorProb", np.nan), errors="coerce"); pj = pd.to_numeric(g_b.get("MajorProb", np.nan), errors="coerce")
+                if pd.notna(pm) or pd.notna(pj): g1_map[ds] = round(float(np.nan_to_num(pm) + np.nan_to_num(pj)) / 100.0, 4)
     return kp_map, g1_map
 def update_dataset():
     hist = pd.read_csv(DATASET_CSV) if os.path.exists(DATASET_CSV) else (pd.read_csv(SEED_CSV) if os.path.exists(SEED_CSV) else pd.DataFrame(columns=['date'] + FEATURE_COLS + ['storm', 'forecast_date']))
@@ -292,8 +284,8 @@ def update_dataset():
     kp_map, g1_map = pull_noaa_benchmarks()
     realtime['date'] = realtime['date'].astype(str)
     combined = pd.concat([hist, realtime], ignore_index=True).sort_values('date').drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
-    for col in ['sunspots', 'solar_flux', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean']:
-        combined[col] = pd.to_numeric(combined[col], errors='coerce').ffill(limit=2)
+    for col in ["sunspots", "solar_flux"]: combined[col] = pd.to_numeric(combined[col], errors="coerce").ffill()
+    for col in ["wind_mean", "wind_max", "bz_mean", "bz_min", "density_mean", "density_max", "pressure_max", "electric_max", "coupling_mean"]: combined[col] = pd.to_numeric(combined[col], errors="coerce").ffill(limit=2)
     for col in EXTRA_FEATURES:
         combined[col] = pd.to_numeric(combined[col], errors='coerce') if col in combined.columns else np.nan
     dt_idx = pd.to_datetime(combined['date'])
@@ -359,12 +351,13 @@ class DropEmpty(BaseEstimator, TransformerMixin):
         X = X if hasattr(X, 'columns') else pd.DataFrame(X)
         return X[self.cols_] if self.cols_ else X.iloc[:, :1].fillna(0.0)
 
-def build_models():
-    hgb = make_pipeline(DropEmpty(), HistGradientBoostingClassifier(max_iter=400, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42))
-    et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), ExtraTreesClassifier(n_estimators=400, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1))
-    lr = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), RobustScaler(quantile_range=(5.0, 95.0)), LogisticRegression(C=0.25, max_iter=1000, random_state=42))
-    cv = TimeSeriesSplit(n_splits=4)
-    return CalibratedClassifierCV(hgb, method='sigmoid', cv=cv), CalibratedClassifierCV(et, method='sigmoid', cv=cv), lr
+def fit_fold_models(X_tr, y_tr, X_va):
+    m_hgb = CalibratedClassifierCV(make_pipeline(DropEmpty(), HistGradientBoostingClassifier(max_iter=350, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42)), method="sigmoid", cv=TimeSeriesSplit(n_splits=3))
+    m_hgb.fit(X_tr, y_tr); p_h = m_hgb.predict_proba(X_va)[:, 1]
+    imp = SimpleImputer(strategy="median", keep_empty_features=True, add_indicator=True); X_tr_i = imp.fit_transform(X_tr); X_va_i = imp.transform(X_va)
+    m_et = ExtraTreesClassifier(n_estimators=250, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1); m_et.fit(X_tr_i, y_tr); p_e = m_et.predict_proba(X_va_i)[:, 1]
+    m_lr = make_pipeline(RobustScaler(quantile_range=(5.0, 95.0)), LogisticRegression(C=0.25, max_iter=1000, random_state=42)); m_lr.fit(X_tr_i, y_tr); p_l = m_lr.predict_proba(X_va_i)[:, 1]
+    return (m_hgb, imp, m_et, m_lr), (p_h, p_e, p_l)
 def optimize_blend_weights(y_true, p_list):
     P = np.column_stack(p_list)
     def loss(w):
@@ -501,17 +494,9 @@ def send_alerts(latest, thr):
 def train_and_forecast(df, benchmarks=None):
     train_df = df.dropna(subset=CORE_FEATURES + ['storm']).copy()
     X, y = train_df[FEATURE_COLS], train_df['storm'].astype(int)
-    tscv = TimeSeriesSplit(n_splits=5)
-    oof_y, oof_hgb, oof_et, oof_lr = [], [], [], []
-    for tr_idx, va_idx in tscv.split(X):
-        m_hgb, m_et, m_lr = build_models()
-        m_hgb.fit(X.iloc[tr_idx], y.iloc[tr_idx])
-        m_et.fit(X.iloc[tr_idx], y.iloc[tr_idx])
-        m_lr.fit(X.iloc[tr_idx], y.iloc[tr_idx])
-        oof_y.append(y.iloc[va_idx].values)
-        oof_hgb.append(m_hgb.predict_proba(X.iloc[va_idx])[:, 1])
-        oof_et.append(m_et.predict_proba(X.iloc[va_idx])[:, 1])
-        oof_lr.append(m_lr.predict_proba(X.iloc[va_idx])[:, 1])
+    tscv = TimeSeriesSplit(n_splits=4); splits = list(tscv.split(X))
+    with ThreadPoolExecutor(max_workers=4) as ex: fold_res = list(ex.map(lambda sp: fit_fold_models(X.iloc[sp[0]], y.iloc[sp[0]], X.iloc[sp[1]])[1], splits))
+    oof_y = [y.iloc[va_idx].values for _, va_idx in splits]; oof_hgb = [r[0] for r in fold_res]; oof_et = [r[1] for r in fold_res]; oof_lr = [r[2] for r in fold_res]
     y_val = np.concatenate(oof_y)
     p_h, p_e, p_l = np.concatenate(oof_hgb), np.concatenate(oof_et), np.concatenate(oof_lr)
     weights = optimize_blend_weights(y_val, [p_h, p_e, p_l])
@@ -523,10 +508,7 @@ def train_and_forecast(df, benchmarks=None):
     f1_scores = np.where((prec[:-1] + rec[:-1]) > 0, 2 * prec[:-1] * rec[:-1] / (prec[:-1] + rec[:-1]), 0.0)
     best_t = float(np.clip(round(thresh[int(np.argmax(f1_scores))], 3), 0.10, 0.35)) if len(thresh) > 0 else 0.15
     metrics = {'run_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'train_rows': int(len(train_df)), 'oof_rows': int(len(y_val)), 'feature_count': int(len(FEATURE_COLS)), 'roc_auc': float(roc_auc_score(y_val, val_probs)), 'avg_precision': float(average_precision_score(y_val, val_probs)), 'brier_score': brier, 'brier_skill_score': bss, 'ece': compute_ece(y_val, val_probs), 'optimal_threshold': best_t, 'blend_weights': str(weights)}
-    full_models = build_models()
-    for m in full_models: m.fit(X, y)
-    recent_df = df.tail(30).copy()
-    probs = predict_ensemble(full_models, recent_df[FEATURE_COLS], weights=weights)
+    recent_df = df.tail(30).copy(); _, (fh, fe, fl) = fit_fold_models(X, y, recent_df[FEATURE_COLS]); probs = weights[0] * fh + weights[1] * fe + weights[2] * fl
     now_utc = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     risk_arr = np.where(probs >= 0.50, 'HIGH', np.where(probs >= best_t, 'MODERATE', 'LOW'))
     noaa_kp_map, noaa_g1_map = benchmarks if benchmarks is not None else pull_noaa_benchmarks()
