@@ -429,7 +429,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
     if X_fit is not None and y_fit is not None and len(cols) > 0:
         imp = SimpleImputer(strategy="median", keep_empty_features=True).fit(X_fit[cols])
         et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=-1)
-        et.fit(imp.transform(X_fit[cols]), y_fit.astype(int))
+        et.fit(imp.transform(X_fit[cols]), np.asarray(y_fit, dtype=int))
         sc = pd.Series(et.feature_importances_, index=cols).sort_values().tail(15)
         fig2, (b1, b2) = plt.subplots(1, 2, figsize=(12.5, 5.2), gridspec_kw={"width_ratios": [1.15, 1]})
         fig2.patch.set_facecolor("#0d1117")
@@ -461,6 +461,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
         plt.savefig(DRV_PNG, dpi=160, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
         plt.close(fig2)
     print("Saved extra charts:", PR_PNG, DRV_PNG)
+
 
 def update_readme(latest, metrics, thr):
     rd_path = os.path.join(BASE_DIR,"README.md")
