@@ -16,7 +16,8 @@ from sklearn.impute import SimpleImputer
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, precision_recall_curve, roc_curve
-BASE_DIR = os.environ.get('SPACE_WEATHER_DIR', '/content/drive/MyDrive/Space_Weather_Research')
+_def_dir = '/content/drive/MyDrive/Space_Weather_Research' if os.path.exists('/content/drive/MyDrive') else os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.environ.get('SPACE_WEATHER_DIR') or _def_dir
 STATS_DIR = os.path.join(BASE_DIR, 'Research_Statistics')
 os.makedirs(STATS_DIR, exist_ok=True)
 DB_PATH = os.path.join(STATS_DIR, 'space_weather_research.db')

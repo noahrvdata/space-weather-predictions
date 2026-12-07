@@ -1,54 +1,37 @@
-name: Daily Space Weather Forecast (6:00 AM PT)
+name: Daily Space Weather Prediction
 on:
   schedule:
     - cron: '0 14 * * *'
   workflow_dispatch:
 permissions:
   contents: write
-  issues: write
 jobs:
-  run-forecast:
+  run-pipeline:
     runs-on: ubuntu-latest
-    env:
-      SPACE_WEATHER_DIR: ${{ github.workspace }}
-      KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-      KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
-      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-      - name: Run Space Weather pipeline
-        id: run_pipeline
-        run: python pipeline.py
-      - name: Open GitHub Issue on MODERATE or HIGH storm risk
-        if: steps.run_pipeline.outputs.alert_triggered == 'true'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: process.env.ALERT_TITLE,
-              body: process.env.ALERT_BODY
-            });
+        run: pip install --upgrade pip && pip install -r requirements.txt
+      - name: Run space weather pipeline
         env:
-          ALERT_TITLE: ${{ steps.run_pipeline.outputs.alert_title }}
-          ALERT_BODY: ${{ steps.run_pipeline.outputs.alert_body }}
-      - name: Commit and push updated forecasts
+          SPACE_WEATHER_DIR: ${{ github.workspace }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+        run: python pipeline.py
+      - name: Commit and push updated predictions
         run: |
-          git config user.name 'noahrvdata'
-          git config user.email 'noahrvdata@users.noreply.github.com'
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
           git add -A
-          if ! git diff --staged --quiet; then
-            git commit -m 'Automated daily space weather forecast'
-            git push
-          fi
+          git diff --cached --quiet || git commit -m 'Automated daily space weather forecast & dataset update'
+          git pull --rebase origin main
+          git push origin HEAD:main
