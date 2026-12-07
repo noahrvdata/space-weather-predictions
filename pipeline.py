@@ -156,11 +156,11 @@ def build_models():
 def predict_ensemble(hgb, cal_et, X_df):
     return 0.65 * hgb.predict_proba(X_df)[:, 1] + 0.35 * cal_et.predict_proba(X_df)[:, 1]
 def render_forecast_chart(df, forecasts_all, metrics):
-    obs_aligned = df[['forecast_date', 'wind_max', 'bz_min']].copy()
-    obs_actual_kp = df[['date', 'kp_max']].rename(columns={'date': 'forecast_date'})
-    merged = forecasts_all.tail(30).merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
+    obs_aligned = df[['forecast_date', 'wind_max', 'bz_min']].drop_duplicates(subset=['forecast_date'], keep='last').copy()
+    obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
+    merged = forecasts_all.sort_values('forecast_date').tail(30).merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
     dates = pd.to_datetime(merged['forecast_date'])
-    fig, axes = plt.subplots(3, 1, figsize=(11, 8.5), sharex=True)
+    fig, axes = plt.subplots(3, 1, figsize=(12, 9.2), sharex=True, gridspec_kw={'hspace': 0.28})
     fig.patch.set_facecolor('#0d1117')
     for ax in axes:
         ax.set_facecolor('#161b22')
@@ -168,42 +168,49 @@ def render_forecast_chart(df, forecasts_all, metrics):
         ax.grid(True, linestyle=':', alpha=0.22, color='#8b949e')
         for spine in ax.spines.values(): spine.set_color('#30363d')
     probs_pct = merged['probability'] * 100.0
-    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=4, linewidth=2, label='Ensemble Storm Prob (%)')
+    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=4.5, linewidth=2, label='Ensemble Storm Prob (%)')
     axes[0].fill_between(dates, probs_pct, color='#58a6ff', alpha=0.18)
     axes[0].axhline(11.0, color='#d29922', linestyle='--', linewidth=1, label='Moderate (11%)')
     axes[0].axhline(50.0, color='#f85149', linestyle='--', linewidth=1, label='High (50%)')
     storm_hits = merged[merged['actual_storm'] == 1.0]
     if not storm_hits.empty:
-        axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=110, zorder=5, label='Verified Storm (Kp >= 5)')
+        axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=130, zorder=5, label='Verified Storm (Kp >= 5)')
+    axes[0].set_ylim(0, max(62.0, float(probs_pct.max()) * 1.25))
     latest = merged.iloc[-1]
-    sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}] | Val AUC: {metrics['roc_auc']:.3f} | PR-AUC: {metrics['avg_precision']:.3f} | BSS: {metrics['brier_skill_score']:+.3f} | ECE: {metrics['ece']:.3f}"
-    axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=10)
+    sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}]  |  Val AUC: {metrics['roc_auc']:.3f}  |  PR-AUC: {metrics['avg_precision']:.3f}  |  BSS: {metrics['brier_skill_score']:+.3f}  |  ECE: {metrics['ece']:.3f}"
+    axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=24)
     axes[0].set_ylabel('Storm Prob (%)', color='#c9d1d9')
-    axes[0].legend(loc='upper left', facecolor='#161b22', edgecolor='#30363d', labelcolor='#c9d1d9', fontsize=8, ncol=2)
-    bar_colors = ['#f85149' if (pd.notna(k) and k >= 5.0) else '#3fb950' for k in merged['kp_max']]
-    axes[1].bar(dates, merged['kp_max'].fillna(0.0), color=bar_colors, alpha=0.85, width=0.65)
+    axes[0].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=4)
+    valid_kp = merged[merged['kp_max'].notna()]
+    bar_colors = ['#f85149' if k >= 5.0 else '#3fb950' for k in valid_kp['kp_max']]
+    axes[1].bar(pd.to_datetime(valid_kp['forecast_date']), valid_kp['kp_max'], color=bar_colors, alpha=0.88, width=0.62, label='Observed Daily Max Kp')
     axes[1].axhline(5.0, color='#f85149', linestyle='--', linewidth=1, label='G1 Storm Threshold (Kp 5.0)')
+    axes[1].set_ylim(0, 9.5)
     axes[1].set_ylabel('Observed Kp Max', color='#c9d1d9')
-    axes[1].legend(loc='upper left', facecolor='#161b22', edgecolor='#30363d', labelcolor='#c9d1d9', fontsize=8)
-    l1 = axes[2].plot(dates, merged['wind_max'], color='#a371f7', marker='.', linewidth=1.8, label='Prior-Day Max Wind (km/s)')
+    axes[1].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=2)
+    l1 = axes[2].plot(dates, merged['wind_max'], color='#a371f7', marker='o', markersize=3.5, linewidth=1.8, label='Prior-Day Max Wind (km/s)')
     axes[2].set_ylabel('Wind Speed (km/s)', color='#a371f7')
+    axes[2].set_ylim(250, max(750.0, float(merged['wind_max'].dropna().max()) * 1.12) if merged['wind_max'].notna().any() else 800)
     ax2b = axes[2].twinx()
     ax2b.spines['top'].set_visible(False)
     ax2b.spines['right'].set_color('#ffa657')
-    l2 = ax2b.plot(dates, merged['bz_min'], color='#ffa657', linestyle='--', marker='.', linewidth=1.6, label='Prior-Day Min Bz (nT)')
-    l3 = ax2b.axhline(-5.0, color='#f85149', linestyle=':', linewidth=1.1, label='Strong Southward IMF (-5 nT)')
+    l2 = ax2b.plot(dates, merged['bz_min'], color='#ffa657', linestyle='--', marker='s', markersize=3.5, linewidth=1.6, label='Prior-Day Min Bz (nT)')
+    l3 = ax2b.axhline(-5.0, color='#f85149', linestyle=':', linewidth=1.2, label='Southward IMF Trigger (-5 nT)')
+    ax2b.fill_between(dates, merged['bz_min'], -5.0, where=(merged['bz_min'] < -5.0), color='#f85149', alpha=0.22)
+    bz_low = float(merged['bz_min'].dropna().min()) if merged['bz_min'].notna().any() else -10.0
+    ax2b.set_ylim(min(-12.0, bz_low * 1.2), 10.0)
     ax2b.set_ylabel('Min IMF Bz (nT)', color='#ffa657')
     ax2b.tick_params(colors='#ffa657', labelsize=8.5)
     lines = l1 + l2 + [l3]
-    axes[2].legend(lines, [ln.get_label() for ln in lines], loc='upper left', facecolor='#161b22', edgecolor='#30363d', labelcolor='#c9d1d9', fontsize=8)
+    axes[2].legend(lines, [ln.get_label() for ln in lines], loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=3)
     loc = mdates.AutoDateLocator(minticks=6, maxticks=12)
     axes[2].xaxis.set_major_locator(loc)
     axes[2].xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
     for ax in axes[:2]: ax.label_outer()
-    plt.tight_layout()
-    plt.savefig(CHART_PNG, dpi=150, facecolor=fig.get_facecolor())
+    plt.savefig(CHART_PNG, dpi=160, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
     plt.close(fig)
-    print('Saved aligned 3-panel forecast chart:', CHART_PNG)
+    print('Saved clean 3-panel forecast chart:', CHART_PNG)
+
 def send_alerts(latest):
     risk, f_date, prob = str(latest['risk_level']), str(latest['forecast_date']), float(latest['probability'])
     triggered = risk in ('MODERATE', 'HIGH')
