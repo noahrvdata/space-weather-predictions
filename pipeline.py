@@ -1,6 +1,7 @@
 import os
 import json
 import sqlite3
+import shutil
 import subprocess
 import urllib.request
 from datetime import datetime, timezone, timedelta
@@ -178,29 +179,37 @@ def train_and_forecast(df):
     return forecasts_all
 
 def sync_kaggle(forecasts_df):
-    if not (os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY")):
-        print("Kaggle credentials not set; skipping Kaggle upload.")
-        return
-
+    user = os.environ.get('KAGGLE_USERNAME', '').strip()
+    key = os.environ.get('KAGGLE_KEY', '').strip()
+    if not user or not key:
+        raise RuntimeError('Missing KAGGLE_USERNAME or KAGGLE_KEY')
+    k_dir = os.path.expanduser('~/.kaggle')
+    os.makedirs(k_dir, exist_ok=True)
+    k_json = os.path.join(k_dir, 'kaggle.json')
+    with open(k_json, 'w') as f:
+        json.dump({'username': user, 'key': key}, f)
+    os.chmod(k_json, 0o600)
+    if key.startswith('KGAT_'):
+        os.environ['KAGGLE_API_TOKEN'] = key
     os.makedirs(KAGGLE_STAGE, exist_ok=True)
-    forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, "latest_forecasts.csv"), index=False)
-
-    meta = {
-        "title": "Space Weather Daily Predictions",
-        "id": f"{os.environ['KAGGLE_USERNAME']}/space-weather-daily-predictions",
-        "licenses": [{"name": "CC0-1.0"}]
-    }
-    with open(os.path.join(KAGGLE_STAGE, "dataset-metadata.json"), "w") as f:
+    forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, 'latest_forecasts.csv'), index=False)
+    if os.path.exists(DATASET_CSV):
+        shutil.copy2(DATASET_CSV, os.path.join(KAGGLE_STAGE, 'space_weather_dataset.csv'))
+    meta = {'title': 'Space Weather Daily Predictions', 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}]}
+    with open(os.path.join(KAGGLE_STAGE, 'dataset-metadata.json'), 'w') as f:
         json.dump(meta, f, indent=2)
-
-    res = subprocess.run(
-        ["kaggle", "datasets", "version", "-p", KAGGLE_STAGE, "-m", f"Daily forecast update {datetime.now(timezone.utc).strftime('%Y-%m-%d')}"],
-        capture_output=True, text=True
-    )
+    msg = f"Daily forecast update {datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+    res = subprocess.run(['kaggle', 'datasets', 'version', '-p', KAGGLE_STAGE, '-m', msg, '--dir-mode', 'zip'], capture_output=True, text=True)
+    print('KAGGLE VERSION STDOUT:', res.stdout)
+    print('KAGGLE VERSION STDERR:', res.stderr)
     if res.returncode != 0:
-        subprocess.run(["kaggle", "datasets", "create", "-p", KAGGLE_STAGE], check=False)
+        res2 = subprocess.run(['kaggle', 'datasets', 'create', '-p', KAGGLE_STAGE, '--dir-mode', 'zip'], capture_output=True, text=True)
+        print('KAGGLE CREATE STDOUT:', res2.stdout)
+        print('KAGGLE CREATE STDERR:', res2.stderr)
+        if res2.returncode != 0:
+            raise RuntimeError(f'Kaggle sync failed: {res.stderr} | {res2.stderr}')
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     df = update_dataset()
     forecasts = train_and_forecast(df)
     sync_kaggle(forecasts)
