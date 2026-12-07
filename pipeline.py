@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from scipy.optimize import minimize
 from sklearn.ensemble import HistGradientBoostingClassifier, ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.preprocessing import RobustScaler
 from sklearn.calibration import CalibratedClassifierCV, calibration_curve
 from sklearn.impute import SimpleImputer
@@ -310,7 +311,7 @@ def update_dataset():
     combined['density_spike'] = combined['density_max'] / combined['density_mean'].replace(0.0, np.nan)
     combined['dst_change'] = combined['dst_min'].diff()
     combined['log_xray_lag1'] = combined['log_xray_max'].shift(1)
-    doy = dt_idx.dt.dayofyear.astype(float)
+    doy = dt_idx.dt.day_of_year.astype(float)
     combined['sin_doy'] = np.sin(2.0 * np.pi * doy / 365.25)
     combined['cos_doy'] = np.cos(2.0 * np.pi * doy / 365.25)
     combined['semiannual_rm'] = np.cos(4.0 * np.pi * (doy - 80.0) / 365.25)
@@ -335,8 +336,17 @@ def compute_ece(y_true, y_prob, n_bins=10):
         mask = (y_prob >= bins[i]) & hi
         if np.any(mask): ece += np.abs(np.mean(y_true[mask]) - np.mean(y_prob[mask])) * (np.sum(mask) / len(y_true))
     return float(ece)
+class DropEmpty(BaseEstimator, TransformerMixin):
+    def fit(self, X, y=None):
+        X = X if hasattr(X, 'columns') else pd.DataFrame(X)
+        self.cols_ = [c for c in X.columns if X[c].nunique(dropna=True) >= 2]
+        return self
+    def transform(self, X):
+        X = X if hasattr(X, 'columns') else pd.DataFrame(X)
+        return X[self.cols_] if self.cols_ else X.iloc[:, :1].fillna(0.0)
+
 def build_models():
-    hgb = HistGradientBoostingClassifier(max_iter=400, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42)
+    hgb = make_pipeline(DropEmpty(), HistGradientBoostingClassifier(max_iter=400, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42))
     et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), ExtraTreesClassifier(n_estimators=400, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1))
     lr = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), RobustScaler(quantile_range=(5.0, 95.0)), LogisticRegression(C=0.25, max_iter=1000, random_state=42))
     cv = TimeSeriesSplit(n_splits=4)
