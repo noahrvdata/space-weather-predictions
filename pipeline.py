@@ -15,7 +15,7 @@ try:
     import requests
     from requests.adapters import HTTPAdapter
     _SESSION = requests.Session()
-    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.3"})
+    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.4"})
     _ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=12, max_retries=2)
     _SESSION.mount("https://", _ADAPTER)
     _SESSION.mount("http://", _ADAPTER)
@@ -39,6 +39,8 @@ FORECASTS_CSV = os.path.join(STATS_DIR, 'daily_forecasts_db.csv')
 METRICS_CSV = os.path.join(STATS_DIR, 'model_metrics_history_db.csv')
 CHART_PNG = os.path.join(STATS_DIR, 'forecast_chart.png')
 DIAG_PNG = os.path.join(STATS_DIR, 'validation_diagnostics.png')
+PR_PNG = os.path.join(STATS_DIR, 'threshold_pr_diagnostics.png')
+DRV_PNG = os.path.join(STATS_DIR, 'feature_drivers.png')
 KAGGLE_STAGE = '/tmp/kaggle_space_weather_publish'
 CORE_FEATURES = ['kp_max', 'kp_mean', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean', 'sunspots', 'solar_flux', 'kp_avg_3', 'kp_avg_7', 'kp_avg_27', 'kp_27_days_ago', 'kp_change']
 NEW_GROUPS = {"omni_rtsw_physics": ["imf_sigma_b_mean", "alfven_mach_min", "alfven_mach_mean"], "gfz_hp30": ["hp30_max", "hp30_last_3h_max", "hp30_ramp_6h"], "nasa_donki": ["donki_cme_arrival_prob", "donki_cme_max_speed", "donki_enlil_kp_max"]}
@@ -51,7 +53,7 @@ def fetch_first_available(urls):
         try:
             if _SESSION is not None:
                 r = _SESSION.get(url, timeout=25); r.raise_for_status(); print("Fetched:", url); return r.json()
-            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.3"})
+            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.4"})
             with urllib.request.urlopen(req, timeout=25) as resp: print("Fetched:", url); return json.loads(resp.read().decode("utf-8"))
         except Exception as e: last_err = e
     raise RuntimeError(f"All endpoints failed: {last_err}")
@@ -395,6 +397,71 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     plt.close(fig2)
     print('Saved operational and diagnostic charts:', CHART_PNG, DIAG_PNG)
 
+
+def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=None, y_fit=None):
+    yt = np.asarray(y_val, dtype=int)
+    yp = np.asarray(val_probs, dtype=float)
+    pr, rc, th = precision_recall_curve(yt, yp)
+    dn = pr[:-1] + rc[:-1]
+    f1 = np.where(dn > 0, 2 * pr[:-1] * rc[:-1] / dn, 0.0)
+    thr = float(metrics.get("optimal_threshold", 0.15))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(11.8, 4.8))
+    fig.patch.set_facecolor("#0d1117")
+    for ax in (a1, a2):
+        ax.set_facecolor("#161b22")
+        ax.tick_params(colors="#c9d1d9", labelsize=8.5)
+        ax.grid(True, ls=":", alpha=0.22, color="#8b949e")
+        for sp in ax.spines.values(): sp.set_color("#30363d")
+    pa = metrics.get("avg_precision", 0.0)
+    a1.plot(rc, pr, color="#58a6ff", lw=2, label=f"PR-AUC = {pa:.3f}")
+    a1.set_title("Precision-Recall Curve (Kp >= 5.0)", color="#f0f6fc", fontsize=10, fontweight="bold")
+    a1.set_xlabel("Recall", color="#c9d1d9"); a1.set_ylabel("Precision", color="#c9d1d9")
+    a1.set_xlim(0, 1); a1.set_ylim(0, 1)
+    a1.legend(loc="upper right", frameon=False, labelcolor="#c9d1d9", fontsize=8.5)
+    if len(th) > 0:
+        a2.plot(th * 100.0, f1, color="#3fb950", lw=2)
+        a2.axvline(thr * 100.0, color="#d29922", ls="--", lw=1.2)
+        a2.axvline(50.0, color="#f85149", ls="--", lw=1.2)
+        a2.set_title("F1 vs. Probability Threshold", color="#f0f6fc", fontsize=10, fontweight="bold")
+        a2.set_xlabel("Threshold (%)", color="#c9d1d9"); a2.set_ylabel("F1 Score", color="#c9d1d9")
+        a2.set_xlim(0, 80)
+    cols = [c for c in (active_cols or []) if c in df.columns]
+    if X_fit is not None and y_fit is not None and len(cols) > 0:
+        imp = SimpleImputer(strategy="median", keep_empty_features=True).fit(X_fit[cols])
+        et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=-1)
+        et.fit(imp.transform(X_fit[cols]), y_fit.astype(int))
+        sc = pd.Series(et.feature_importances_, index=cols).sort_values().tail(15)
+        fig2, (b1, b2) = plt.subplots(1, 2, figsize=(12.5, 5.2), gridspec_kw={"width_ratios": [1.15, 1]})
+        fig2.patch.set_facecolor("#0d1117")
+        for ax in (b1, b2):
+            ax.set_facecolor("#161b22")
+            ax.tick_params(colors="#c9d1d9", labelsize=8.5)
+            for sp in ax.spines.values(): sp.set_color("#30363d")
+        b1.grid(True, ls=":", alpha=0.22, color="#8b949e")
+        b1.barh(sc.index, sc.values, color="#58a6ff")
+        b1.set_title("Top 15 Active Drivers", color="#f0f6fc", fontsize=10, fontweight="bold")
+        hm_c = ["kp_max", "wind_max", "bz_min", "hp30_max"]
+        hm_c = [c for c in hm_c if c in df.columns]
+        rec = df.sort_values("date").tail(14).copy()
+        if len(hm_c) > 0 and not rec.empty:
+            raw_m = rec[hm_c].apply(pd.to_numeric, errors="coerce")
+            if "bz_min" in raw_m: raw_m["bz_min"] = (-raw_m["bz_min"]).clip(lower=0.0)
+            q95 = raw_m.quantile(0.95).replace(0.0, np.nan).fillna(1.0)
+            norm_v = (raw_m / q95).clip(0.0, 1.5).to_numpy().T
+            im = b2.imshow(norm_v, aspect="auto", cmap="YlOrRd", vmin=0.0, vmax=1.2)
+            b2.set_yticks(range(len(hm_c)))
+            b2.set_yticklabels(hm_c)
+            xt = list(range(len(rec)))
+            xl = [str(x)[5:] for x in rec["date"]]
+            b2.set_xticks(xt[::2])
+            b2.set_xticklabels([xl[i] for i in xt[::2]], rotation=35, ha="right")
+            b2.set_title("14-Day Driver Intensity", color="#f0f6fc", fontsize=10, fontweight="bold")
+            fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03)
+        plt.tight_layout()
+        plt.savefig(DRV_PNG, dpi=160, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
+        plt.close(fig2)
+    print("Saved extra charts:", PR_PNG, DRV_PNG)
+
 def update_readme(latest, metrics, thr):
     rd_path = os.path.join(BASE_DIR,"README.md")
     if not os.path.exists(rd_path): return
@@ -541,7 +608,7 @@ def train_and_forecast(df, benchmarks=None):
     else: forecasts_all = cand
     forecasts_all.to_csv(FORECASTS_CSV, index=False); metrics_df = pd.concat([pd.read_csv(METRICS_CSV), pd.DataFrame([metrics])], ignore_index=True) if os.path.exists(METRICS_CSV) else pd.DataFrame([metrics]); metrics_df.to_csv(METRICS_CSV, index=False)
     with sqlite3.connect(DB_PATH) as conn: df.to_sql("daily_observations", conn, if_exists="replace", index=False); forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False); metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
-    render_charts(df, forecasts_all, metrics, y_val, val_probs); latest = forecasts_all.iloc[-1]
+    render_charts(df, forecasts_all, metrics, y_val, val_probs); render_extra_charts(df, metrics, y_val, val_probs, active_cols, X, y); latest = forecasts_all.iloc[-1]
     print("Latest forecast:", latest["forecast_date"], round(float(latest["probability"]), 4), latest["risk_level"], "thr:", best_t, "weights:", weights)
     print("OOF AUC:", round(auc_s, 4), "PR-AUC:", round(ap_s, 4), "BSS:", round(bss, 4), "ECE:", round(ece_s, 4), "Platt:", (f"a={cal_full.coef_[0,0]:.3f},b={cal_full.intercept_[0]:+.3f}" if cal_full is not None else "raw"), "Active features:", len(active_cols))
     update_readme(latest, metrics, best_t); send_alerts(latest, best_t); return forecasts_all
@@ -556,13 +623,13 @@ def sync_kaggle(forecasts_df):
     if key.startswith('KGAT_'): os.environ['KAGGLE_API_TOKEN'] = key
     os.makedirs(KAGGLE_STAGE, exist_ok=True)
     forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, 'latest_forecasts.csv'), index=False)
-    for src, dst in [(DATASET_CSV, 'space_weather_dataset.csv'), (METRICS_CSV, 'model_metrics_history.csv'), (CHART_PNG, 'forecast_chart.png'), (DIAG_PNG, 'validation_diagnostics.png')]:
+    for src, dst in [(DATASET_CSV, 'space_weather_dataset.csv'), (METRICS_CSV, 'model_metrics_history.csv'), (CHART_PNG, 'forecast_chart.png'), (DIAG_PNG, 'validation_diagnostics.png'), (PR_PNG, 'threshold_pr_diagnostics.png'), (DRV_PNG, 'feature_drivers.png')]:
         if os.path.exists(src): shutil.copy2(src, os.path.join(KAGGLE_STAGE, dst))
     desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a Brier-optimized 3-model calibrated ensemble (HistGradientBoosting + ExtraTrees + LogisticRegression) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, ICME magnetic cloud diagnostics (plasma beta, proton temperature ratio, Newell & Akasofu coupling), Kyoto Dst, GOES log X-ray/particle flux, OVATION auroral power, 27-day coronal hole recurrence, and GFZ Hp30, NASA DONKI WSA-Enlil CME arrivals, IMF sigmaB/Alfven Mach, Platt-Logit calibration, and NOAA SWPC G1+ benchmarks.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < Optimal OOF Threshold | **MODERATE**: >= Optimal Threshold & < 50% | **HIGH**: >= 50%' + chr(10)*2 + 'Source code & live charts: https://github.com/noahrvdata/space-weather-predictions'
     f_cols = [{'name': 'forecast_date', 'description': 'Target UTC date (YYYY-MM-DD)', 'type': 'string'}, {'name': 'actual_storm', 'description': 'Observed binary outcome (1 if next-day Kp >= 5.0)', 'type': 'number'}, {'name': 'probability', 'description': 'Calibrated ensemble storm probability (0 to 1)', 'type': 'number'}, {'name': 'predicted_storm', 'description': 'Binary storm alert flag using optimal OOF F1 threshold', 'type': 'number'}, {'name': 'risk_level', 'description': 'LOW, MODERATE, or HIGH (>=50%)', 'type': 'string'}, {'name': 'noaa_swpc_kp_forecast', 'description': 'Official NOAA SWPC predicted max Kp benchmark', 'type': 'number'}, {'name': 'noaa_swpc_g1_prob', 'description': 'Official NOAA SWPC G1+ storm probability benchmark (0 to 1)', 'type': 'number'}, {'name': 'updated_utc', 'description': 'UTC generation timestamp', 'type': 'string'}]
     meta = {'title': 'Space Weather Daily Predictions', 'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities, Dst, ICME & solar wind data', 'description': desc, 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}], 'keywords': ['earth and nature', 'astronomy', 'time series analysis', 'weather and climate', 'gradient boosting'], 'resources': [{'path': 'latest_forecasts.csv', 'description': 'Daily next-day geomagnetic storm probabilities, risk tiers, and NOAA SWPC benchmarks', 'schema': {'fields': f_cols}}, {'path': 'space_weather_dataset.csv', 'description': 'Historical OMNI2-backfilled and real-time daily solar wind, ICME plasma beta/temp, Kyoto Dst, GOES X-ray/particle, OVATION aurora, and Kp features'}, {'path': 'model_metrics_history.csv', 'description': 'Expanding-window OOF ROC-AUC, PR-AUC, Brier Skill Score, ECE, optimal threshold & blend weights'}]}
     with open(os.path.join(KAGGLE_STAGE, 'dataset-metadata.json'), 'w') as f: json.dump(meta, f, indent=2)
-    msg = 'v10.3: OMNI2/Hp30/DONKI + Platt-Logit ensemble ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    msg = 'v10.4: PR/driver charts + Platt-Logit ensemble ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
     res = subprocess.run(['kaggle', 'datasets', 'version', '-p', KAGGLE_STAGE, '-m', msg, '--dir-mode', 'zip'], capture_output=True, text=True)
     print('KAGGLE VERSION STDOUT:', res.stdout)
     print('KAGGLE VERSION STDERR:', res.stderr)
