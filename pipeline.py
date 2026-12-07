@@ -11,6 +11,17 @@ from scipy.optimize import minimize
 from sklearn.ensemble import HistGradientBoostingClassifier, ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.base import BaseEstimator, TransformerMixin
+try:
+    import requests
+    from requests.adapters import HTTPAdapter
+    _SESSION = requests.Session()
+    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/9.1"})
+    _ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=12, max_retries=2)
+    _SESSION.mount("https://", _ADAPTER)
+    _SESSION.mount("http://", _ADAPTER)
+except Exception:
+    _SESSION = None
+
 from sklearn.preprocessing import RobustScaler
 from sklearn.calibration import CalibratedClassifierCV, calibration_curve
 from sklearn.impute import SimpleImputer
@@ -37,13 +48,16 @@ def fetch_first_available(urls):
     last_err = None
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'SpaceWeatherResearchPipeline/7.0'})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                print('Fetched:', url)
-                return json.loads(resp.read().decode('utf-8'))
-        except Exception as e:
-            last_err = e
-    raise RuntimeError(f'All endpoints failed: {last_err}')
+            if _SESSION is not None:
+                r = _SESSION.get(url, timeout=25); r.raise_for_status(); print("Fetched:", url); return r.json()
+            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/9.1"})
+            with urllib.request.urlopen(req, timeout=25) as resp: print("Fetched:", url); return json.loads(resp.read().decode("utf-8"))
+        except Exception as e: last_err = e
+    raise RuntimeError(f"All endpoints failed: {last_err}")
+
+def fetch_optional(urls, label):
+    try: return fetch_first_available(urls)
+    except Exception as e: print(f"{label} skip:", e); return None
 def to_swpc_df(raw, rename_map=None):
     df = pd.DataFrame(raw[1:], columns=raw[0]) if isinstance(raw, list) and len(raw) > 1 and isinstance(raw[0], list) else pd.DataFrame(raw)
     return df.rename(columns=rename_map) if rename_map else df
@@ -279,7 +293,7 @@ def update_dataset():
     realtime['date'] = realtime['date'].astype(str)
     combined = pd.concat([hist, realtime], ignore_index=True).sort_values('date').drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
     for col in ['sunspots', 'solar_flux', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean']:
-        combined[col] = pd.to_numeric(combined[col], errors='coerce').ffill()
+        combined[col] = pd.to_numeric(combined[col], errors='coerce').ffill(limit=2)
     for col in EXTRA_FEATURES:
         combined[col] = pd.to_numeric(combined[col], errors='coerce') if col in combined.columns else np.nan
     dt_idx = pd.to_datetime(combined['date'])
