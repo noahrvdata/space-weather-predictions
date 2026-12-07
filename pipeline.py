@@ -123,13 +123,13 @@ def merge_nasa_donki(df):
         if c not in df.columns: df[c] = np.nan
     now_d = pd.Timestamp.now(tz="UTC").normalize().tz_localize(None)
     need_full = int(pd.to_numeric(df["donki_cme_arrival_prob"], errors="coerce").notna().sum()) < 1000
-    q_start = pd.Timestamp("2010-01-01") if need_full else (now_d - pd.Timedelta(days=14))
+    q_start = max(pd.Timestamp("2010-01-01"), pd.to_datetime(df["date"].min())) if need_full else (now_d - pd.Timedelta(days=14))
     cur, wins = q_start, []
-    while cur <= now_d: nxt = min(cur + pd.Timedelta(days=179), now_d); wins.append((cur.strftime("%Y-%m-%d"), nxt.strftime("%Y-%m-%d"))); cur = nxt + pd.Timedelta(days=1)
+    while cur <= now_d: nxt = min(cur + pd.Timedelta(days=60), now_d); wins.append((cur.strftime("%Y-%m-%d"), nxt.strftime("%Y-%m-%d"))); cur = nxt + pd.Timedelta(days=1)
     def _get_w(w):
         r = fetch_optional([f"https://ccmc.gsfc.nasa.gov/DONKI-API/get/WSAEnlilSimulations?startDate={w[0]}&endDate={w[1]}"], f"DONKI {w[0]}")
         return (True, r) if isinstance(r, list) else (False, [])
-    with ThreadPoolExecutor(max_workers=4) as ex: res_list = list(ex.map(_get_w, wins))
+    with ThreadPoolExecutor(max_workers=6) as ex: res_list = list(ex.map(_get_w, wins))
     if not any(ok for ok, _ in res_list): return df
     d_p, d_s, d_k = {}, {}, {}
     for _, sims in res_list:

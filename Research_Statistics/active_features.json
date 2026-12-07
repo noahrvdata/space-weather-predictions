@@ -1,9 +1,9 @@
 {
-  "checked_utc": "2026-12-07T22:57:33Z",
+  "checked_utc": "2026-12-07T23:03:36Z",
   "avail": {
     "omni_rtsw_physics": 1,
     "gfz_hp30": 1,
-    "nasa_donki": 0
+    "nasa_donki": 1
   },
   "active_cols": [
     "kp_max",
@@ -84,13 +84,16 @@
     "alfven_mach_mean",
     "hp30_max",
     "hp30_last_3h_max",
-    "hp30_ramp_6h"
+    "hp30_ramp_6h",
+    "donki_cme_arrival_prob",
+    "donki_cme_max_speed",
+    "donki_enlil_kp_max"
   ],
   "report": {
     "omni_rtsw_physics": {
       "status": "KEPT",
       "auc": 0.7803,
-      "pr_auc": 0.3272,
+      "pr_auc": 0.3271,
       "bss": 0.1343,
       "ece": 0.0242
     },
@@ -101,6 +104,12 @@
       "bss": 0.1506,
       "ece": 0.026
     },
-    "nasa_donki": "SKIP_LOW_ROWS"
+    "nasa_donki": {
+      "status": "KEPT",
+      "auc": 0.8079,
+      "pr_auc": 0.3793,
+      "bss": 0.1664,
+      "ece": 0.0265
+    }
   }
 }
