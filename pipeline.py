@@ -1,195 +1,206 @@
-import io
 import os
-import sqlite3
 import json
-import requests
+import sqlite3
+import subprocess
+import urllib.request
+from datetime import datetime, timezone, timedelta
 import numpy as np
 import pandas as pd
-from datetime import datetime, timezone
-from concurrent.futures import ThreadPoolExecutor
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.isotonic import IsotonicRegression
-from sklearn.metrics import (
-    accuracy_score,
-    balanced_accuracy_score,
-    precision_score,
-    recall_score,
-    f1_score,
-    fbeta_score,
-    confusion_matrix
-)
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss
 
-# --- Paths & Configuration ---
-BASE_FOLDER = "/content/drive/MyDrive/Space_Weather_Research"
-CACHE_DIR = os.path.join(BASE_FOLDER, "Cache")
-STATS_FOLDER = os.path.join(BASE_FOLDER, "Research_Statistics")
-OMNI_BASE_URL = "https://spdf.gsfc.nasa.gov/pub/data/omni/low_res_omni/"
+BASE_DIR = os.environ.get("SPACE_WEATHER_DIR", "/content/drive/MyDrive/Space_Weather_Research")
+STATS_DIR = os.path.join(BASE_DIR, "Research_Statistics")
+os.makedirs(STATS_DIR, exist_ok=True)
 
-COLUMNS_MAP = {
-    0: "year", 1: "day", 2: "hour", 16: "bz", 23: "density",
-    24: "speed", 28: "pressure", 35: "electric_field",
-    38: "kp", 39: "sunspots", 50: "solar_flux"
-}
+DB_PATH = os.path.join(STATS_DIR, "space_weather_research.db")
+DATASET_CSV = os.path.join(BASE_DIR, "space_weather_dataset.csv")
+FORECASTS_CSV = os.path.join(STATS_DIR, "daily_forecasts_db.csv")
+METRICS_CSV = os.path.join(STATS_DIR, "model_metrics_history_db.csv")
+KAGGLE_STAGE = "/tmp/kaggle_space_weather_publish"
 
-MISSING_SENTINELS = {
-    "bz": 999.9, "density": 999.9, "speed": 9999, "pressure": 99.99,
-    "electric_field": 999.99, "kp": 99, "sunspots": 999, "solar_flux": 999.9
-}
+FEATURE_COLS = [
+    "kp_max", "kp_mean", "wind_mean", "wind_max", "bz_mean", "bz_min",
+    "density_mean", "density_max", "pressure_max", "electric_max",
+    "coupling_mean", "sunspots", "solar_flux", "kp_avg_3", "kp_avg_7",
+    "kp_avg_27", "kp_27_days_ago", "kp_change"
+]
 
-def fetch_single_year(year: int) -> pd.DataFrame | None:
-    url = f"{OMNI_BASE_URL}omni2_{year}.dat"
-    try:
-        response = requests.get(url, timeout=30)
-        response.raise_for_status()
-        df = pd.read_csv(
-            io.StringIO(response.text),
-            sep=r"\s+",
-            header=None,
-            usecols=list(COLUMNS_MAP.keys())
-        ).rename(columns=COLUMNS_MAP)
-        return df
-    except Exception as e:
-        print(f"  Year {year} fetch encountered exception: {e}")
-        return None
+def fetch_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/2.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
-def get_omni_dataset(start_year: int = 2014) -> pd.DataFrame:
-    current_year = datetime.now(timezone.utc).year
-    years_to_gather = list(range(start_year, current_year + 1))
-    frames = []
-    years_to_download = []
+def pull_noaa_realtime():
+    """Pulls latest 7-day solar wind plasma, mag, Kp, and F10.7 flux from NOAA SWPC."""
+    kp_raw = fetch_json("https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json")
+    kp_df = pd.DataFrame(kp_raw[1:], columns=kp_raw[0])
+    kp_df["time_tag"] = pd.to_datetime(kp_df["time_tag"], utc=True)
+    kp_df["date"] = kp_df["time_tag"].dt.strftime("%Y-%m-%d")
+    kp_df["Kp"] = pd.to_numeric(kp_df["Kp"], errors="coerce")
+    daily_kp = kp_df.groupby("date").agg(kp_max=("Kp", "max"), kp_mean=("Kp", "mean")).reset_index()
 
-    for year in years_to_gather:
-        parquet_path = os.path.join(CACHE_DIR, f"omni2_{year}.parquet")
-        if os.path.exists(parquet_path) and year != current_year:
-            frames.append(pd.read_parquet(parquet_path))
-        else:
-            years_to_download.append(year)
+    plasma_raw = fetch_json("https://services.swpc.noaa.gov/products/solar-wind/plasma-7-day.json")
+    plasma_df = pd.DataFrame(plasma_raw[1:], columns=plasma_raw[0])
+    plasma_df["time_tag"] = pd.to_datetime(plasma_df["time_tag"], utc=True)
+    plasma_df["date"] = plasma_df["time_tag"].dt.strftime("%Y-%m-%d")
+    for col in ["density", "speed"]:
+        plasma_df[col] = pd.to_numeric(plasma_df[col], errors="coerce")
 
-    if years_to_download:
-        print(f"  Concurrently downloading years: {years_to_download}")
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            results = list(executor.map(fetch_single_year, years_to_download))
-        for year, df in zip(years_to_download, results):
-            if df is not None and not df.empty:
-                frames.append(df)
-                if year != current_year:
-                    df.to_parquet(os.path.join(CACHE_DIR, f"omni2_{year}.parquet"))
+    mag_raw = fetch_json("https://services.swpc.noaa.gov/products/solar-wind/mag-7-day.json")
+    mag_df = pd.DataFrame(mag_raw[1:], columns=mag_raw[0])
+    mag_df["time_tag"] = pd.to_datetime(mag_df["time_tag"], utc=True)
+    mag_df["date"] = mag_df["time_tag"].dt.strftime("%Y-%m-%d")
+    mag_df["bz_gsm"] = pd.to_numeric(mag_df["bz_gsm"], errors="coerce")
 
-    solar = pd.concat(frames, ignore_index=True)
-    solar["date"] = (
-        pd.to_datetime(solar["year"].astype(str), format="%Y")
-        + pd.to_timedelta(solar["day"] - 1, unit="D")
-        + pd.to_timedelta(solar["hour"], unit="h")
+    sw = pd.merge_asof(
+        plasma_df.sort_values("time_tag"),
+        mag_df[["time_tag", "bz_gsm"]].sort_values("time_tag"),
+        on="time_tag",
+        direction="nearest",
+        tolerance=pd.Timedelta("5min")
     )
-    solar = solar.set_index("date").sort_index()
+    sw["pressure"] = 1.6726e-6 * sw["density"] * (sw["speed"] ** 2)
+    sw["bz_south"] = np.where(sw["bz_gsm"] < 0, -sw["bz_gsm"], 0.0)
+    sw["electric"] = sw["speed"] * sw["bz_south"] * 1e-3
+    sw["coupling"] = sw["speed"] * (sw["bz_south"] ** 2)
 
-    for col, value in MISSING_SENTINELS.items():
-        solar[col] = solar[col].replace(value, np.nan)
-
-    solar["kp"] = solar["kp"] / 10.0
-    return solar
-
-def build_daily_features(solar: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    solar_clean = solar.copy()
-    impute_cols = ["bz", "density", "speed", "pressure", "electric_field", "solar_flux"]
-    solar_clean[impute_cols] = solar_clean[impute_cols].interpolate(
-        method="time", limit=6, limit_direction="both"
-    )
-
-    solar_clean["southward_bz"] = (-solar_clean["bz"]).clip(lower=0)
-    solar_clean["coupling"] = solar_clean["speed"] * solar_clean["southward_bz"]
-
-    daily = solar_clean.resample("D").agg(
-        kp_max=("kp", "max"),
-        kp_mean=("kp", "mean"),
+    daily_sw = sw.groupby("date").agg(
         wind_mean=("speed", "mean"),
         wind_max=("speed", "max"),
-        bz_mean=("bz", "mean"),
-        bz_min=("bz", "min"),
+        bz_mean=("bz_gsm", "mean"),
+        bz_min=("bz_gsm", "min"),
         density_mean=("density", "mean"),
         density_max=("density", "max"),
         pressure_max=("pressure", "max"),
-        electric_max=("electric_field", "max"),
-        coupling_mean=("coupling", "mean"),
-        sunspots=("sunspots", "mean"),
-        solar_flux=("solar_flux", "mean"),
-    )
+        electric_max=("electric", "max"),
+        coupling_mean=("coupling", "mean")
+    ).reset_index()
 
-    counts = solar_clean.resample("D").count()
-    valid = (
-        (counts["kp"] == 24)
-        & (counts["speed"] >= 18)
-        & (counts["bz"] >= 18)
-        & (counts["density"] >= 18)
-        & (counts["pressure"] >= 18)
-        & (counts["electric_field"] >= 18)
-        & (counts["coupling"] >= 18)
-    )
-    daily.loc[~valid, :] = np.nan
+    flux_raw = fetch_json("https://services.swpc.noaa.gov/json/f107_cm_flux.json")
+    flux_df = pd.DataFrame(flux_raw)
+    flux_df["date"] = pd.to_datetime(flux_df["time_tag"]).dt.strftime("%Y-%m-%d")
+    flux_df["flux"] = pd.to_numeric(flux_df["flux"], errors="coerce")
+    daily_flux = flux_df.groupby("date").agg(solar_flux=("flux", "mean")).reset_index()
 
-    for period in [3, 7, 27]:
-        daily[f"kp_avg_{period}"] = daily["kp_max"].rolling(period, min_periods=max(2, period//2)).mean()
+    merged = daily_kp.merge(daily_sw, on="date", how="left").merge(daily_flux, on="date", how="left")
+    return merged
 
-    daily["kp_27_days_ago"] = daily["kp_max"].shift(27).fillna(daily["kp_avg_27"])
-    daily["kp_change"] = daily["kp_max"].diff()
-
-    # Engineered short-term derivatives
-    daily['bz_diff_1d'] = daily['bz_mean'].diff().fillna(0)
-    daily['bz_diff_3d'] = daily['bz_mean'].diff(3).fillna(0)
-    daily['wind_grad_1d'] = daily['wind_max'].diff().fillna(0)
-    daily['pressure_grad_3d'] = daily['pressure_max'].rolling(3, min_periods=1).std().fillna(0)
-
-    tomorrow = daily["kp_max"].shift(-1)
-    daily["storm"] = np.where(tomorrow.notna(), (tomorrow >= 5).astype(int), np.nan)
-    daily["forecast_date"] = daily.index + pd.Timedelta(days=1)
-
-    dataset_out = daily.dropna().copy()
-    dataset_out["storm"] = dataset_out["storm"].astype(int)
-    return daily, dataset_out
-
-def train_cascade_system(dataset: pd.DataFrame, features: list):
-    train = dataset[dataset["forecast_date"] < "2022-01-01"]
-    val = dataset[(dataset["forecast_date"] >= "2022-01-01") & (dataset["forecast_date"] < "2024-01-01")]
-
-    stage1_model = RandomForestClassifier(
-        n_estimators=300, max_depth=6, class_weight="balanced", random_state=42, n_jobs=-1
-    )
-    stage1_model.fit(train[features], train["storm"])
-
-    s1_threshold = 0.15
-    train_s1_passed = train[stage1_model.predict_proba(train[features])[:, 1] >= s1_threshold]
-
-    stage2_model = RandomForestClassifier(
-        n_estimators=300, max_depth=8, min_samples_leaf=10, class_weight={0: 1.0, 1: 3.0}, random_state=42, n_jobs=-1
-    )
-    stage2_model.fit(train_s1_passed[features], train_s1_passed["storm"])
-
-    return stage1_model, stage2_model, s1_threshold
-
-def main():
-    print("🛰️ Starting Consolidating Space Weather pipeline...")
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    os.makedirs(STATS_FOLDER, exist_ok=True)
-
-    solar = get_omni_dataset()
-    daily, dataset = build_daily_features(solar)
-    print(f"✅ Data processing done. Total dataset size: {len(dataset)}")
-
-    features = [c for c in dataset.columns if c not in ["storm", "forecast_date"]]
-    s1, s2, s1_thresh = train_cascade_system(dataset, features)
-    print("✅ Cascade model trained successfully.")
-
-    # Generate Next Day Forecast
-    latest_valid = daily.dropna(subset=features).iloc[[-1]]
-    prob_s1 = float(s1.predict_proba(latest_valid[features])[0, 1])
-    
-    if prob_s1 >= s1_thresh:
-        prob_s2 = float(s2.predict_proba(latest_valid[features])[0, 1])
+def update_dataset():
+    if os.path.exists(DATASET_CSV):
+        hist = pd.read_csv(DATASET_CSV)
     else:
-        prob_s2 = 0.0
+        hist = pd.DataFrame(columns=["date"] + FEATURE_COLS + ["storm", "forecast_date"])
 
-    next_forecast_date = (latest_valid.index[0] + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    print(f"🔮 Live Forecast for {next_forecast_date}: Probability={prob_s2:.4f}")
+    realtime = pull_noaa_realtime()
+    hist["date"] = hist["date"].astype(str)
+    realtime["date"] = realtime["date"].astype(str)
 
-if __name__ == '__main__':
-    main()
+    combined = pd.concat([hist, realtime], ignore_index=True)
+    combined = combined.sort_values("date").drop_duplicates(subset=["date"], keep="last").reset_index(drop=True)
+
+    for col in ["sunspots", "solar_flux", "wind_mean", "wind_max", "bz_mean", "bz_min",
+                "density_mean", "density_max", "pressure_max", "electric_max", "coupling_mean"]:
+        combined[col] = pd.to_numeric(combined[col], errors="coerce").ffill().bfill()
+
+    combined["kp_avg_3"] = combined["kp_max"].rolling(3, min_periods=1).mean()
+    combined["kp_avg_7"] = combined["kp_max"].rolling(7, min_periods=1).mean()
+    combined["kp_avg_27"] = combined["kp_max"].rolling(27, min_periods=1).mean()
+    combined["kp_27_days_ago"] = combined["kp_max"].shift(27).fillna(combined["kp_max"])
+    combined["kp_change"] = combined["kp_max"].diff().fillna(0.0)
+
+    combined["next_kp_max"] = combined["kp_max"].shift(-1)
+    combined["storm"] = np.where(combined["next_kp_max"].notna(), (combined["next_kp_max"] >= 5.0).astype(float), np.nan)
+    combined["forecast_date"] = (pd.to_datetime(combined["date"]) + pd.Timedelta(days=1)).dt.strftime("%Y-%m-%d")
+    combined = combined.drop(columns=["next_kp_max"])
+
+    combined.to_csv(DATASET_CSV, index=False)
+    return combined
+
+def train_and_forecast(df):
+    train_df = df.dropna(subset=FEATURE_COLS + ["storm"]).copy()
+    X = train_df[FEATURE_COLS]
+    y = train_df["storm"].astype(int)
+
+    split_idx = int(len(train_df) * 0.85)
+    X_train, y_train = X.iloc[:split_idx], y.iloc[:split_idx]
+    X_val, y_val = X.iloc[split_idx:], y.iloc[split_idx:]
+
+    val_model = HistGradientBoostingClassifier(max_iter=250, learning_rate=0.05, max_depth=5, random_state=42)
+    val_model.fit(X_train, y_train)
+    val_probs = val_model.predict_proba(X_val)[:, 1]
+
+    metrics = {
+        "run_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "train_rows": int(len(train_df)),
+        "roc_auc": float(roc_auc_score(y_val, val_probs)),
+        "avg_precision": float(average_precision_score(y_val, val_probs)),
+        "brier_score": float(brier_score_loss(y_val, val_probs))
+    }
+
+    full_model = HistGradientBoostingClassifier(max_iter=250, learning_rate=0.05, max_depth=5, random_state=42)
+    full_model.fit(X, y)
+
+    recent_df = df.tail(30).copy()
+    probs = full_model.predict_proba(recent_df[FEATURE_COLS])[:, 1]
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    new_forecasts = pd.DataFrame({
+        "forecast_date": recent_df["forecast_date"].values,
+        "actual_storm": recent_df["storm"].values,
+        "probability": np.round(probs, 6),
+        "predicted_storm": (probs >= 0.11).astype(int),
+        "risk_level": np.where(probs >= 0.50, "HIGH", np.where(probs >= 0.11, "MODERATE", "LOW")),
+        "updated_utc": now_utc
+    })
+
+    if os.path.exists(FORECASTS_CSV):
+        existing = pd.read_csv(FORECASTS_CSV)
+        forecasts_all = pd.concat([existing, new_forecasts], ignore_index=True)
+        forecasts_all = forecasts_all.sort_values("forecast_date").drop_duplicates(subset=["forecast_date"], keep="last")
+    else:
+        forecasts_all = new_forecasts
+
+    forecasts_all.to_csv(FORECASTS_CSV, index=False)
+
+    metrics_df = pd.DataFrame([metrics])
+    if os.path.exists(METRICS_CSV):
+        metrics_df = pd.concat([pd.read_csv(METRICS_CSV), metrics_df], ignore_index=True)
+    metrics_df.to_csv(METRICS_CSV, index=False)
+
+    with sqlite3.connect(DB_PATH) as conn:
+        df.to_sql("daily_observations", conn, if_exists="replace", index=False)
+        forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False)
+        metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
+
+    latest = forecasts_all.iloc[-1]
+    print(f"Latest Forecast ({latest['forecast_date']}): prob={latest['probability']:.4f}, risk={latest['risk_level']}")
+    return forecasts_all
+
+def sync_kaggle(forecasts_df):
+    if not (os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY")):
+        print("Kaggle credentials not set; skipping Kaggle upload.")
+        return
+
+    os.makedirs(KAGGLE_STAGE, exist_ok=True)
+    forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, "latest_forecasts.csv"), index=False)
+
+    meta = {
+        "title": "Space Weather Daily Predictions",
+        "id": f"{os.environ['KAGGLE_USERNAME']}/space-weather-daily-predictions",
+        "licenses": [{"name": "CC0-1.0"}]
+    }
+    with open(os.path.join(KAGGLE_STAGE, "dataset-metadata.json"), "w") as f:
+        json.dump(meta, f, indent=2)
+
+    res = subprocess.run(
+        ["kaggle", "datasets", "version", "-p", KAGGLE_STAGE, "-m", f"Daily forecast update {datetime.now(timezone.utc).strftime('%Y-%m-%d')}"],
+        capture_output=True, text=True
+    )
+    if res.returncode != 0:
+        subprocess.run(["kaggle", "datasets", "create", "-p", KAGGLE_STAGE], check=False)
+
+if __name__ == "__main__":
+    df = update_dataset()
+    forecasts = train_and_forecast(df)
+    sync_kaggle(forecasts)
