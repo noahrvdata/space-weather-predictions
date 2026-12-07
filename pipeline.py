@@ -317,6 +317,11 @@ def update_dataset():
     combined['cme_transit_hours'] = 1.5e6 / (combined['wind_max'].clip(lower=200.0) * 3600.0)
     combined['shock_proxy'] = (combined['wind_max'] - combined['wind_mean']).clip(lower=0.0) * combined['density_spike'].fillna(1.0)
     combined['bz_min_2d'] = combined['bz_min'].rolling(2, min_periods=1).min()
+    combined['bz_south_2d_sum'] = combined['bz_south_int'].rolling(2, min_periods=1).sum()
+    combined['newell_2d_sum'] = combined['newell_mean'].rolling(2, min_periods=1).sum()
+    combined['alfven_shock_idx'] = combined['wind_change'].clip(lower=0.0) * np.sqrt(combined['density_max'].clip(lower=0.1))
+    combined['kp_momentum_3d'] = combined['kp_max'] - combined['kp_avg_7']
+    combined['dst_min_2d'] = combined['dst_min'].rolling(2, min_periods=1).min()
     combined['next_kp_max'] = combined['kp_max'].shift(-1)
     combined['storm'] = np.where(combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
     combined = combined.drop(columns=['next_kp_max'])
