@@ -28,7 +28,7 @@ CHART_PNG = os.path.join(STATS_DIR, 'forecast_chart.png')
 DIAG_PNG = os.path.join(STATS_DIR, 'validation_diagnostics.png')
 KAGGLE_STAGE = '/tmp/kaggle_space_weather_publish'
 CORE_FEATURES = ['kp_max', 'kp_mean', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean', 'sunspots', 'solar_flux', 'kp_avg_3', 'kp_avg_7', 'kp_avg_27', 'kp_27_days_ago', 'kp_change']
-EXTRA_FEATURES = ['bt_mean', 'bt_max', 'newell_mean', 'newell_max', 'newell_sum_3d', 'akasofu_mean', 'bz_south_frac', 'bz_south_int', 'bz_south_int_2d', 'bz_south_streak_mins', 'dp_dt_max', 'proton_temp_mean', 'temp_ratio_exp', 'plasma_beta_min', 'wind_change', 'wind_avg_3', 'wind_27_days_ago', 'bz_27_days_ago', 'kp_rec_max_26_28', 'newell_avg_2', 'coupling_trend', 'density_spike', 'ap_daily', 'kp_std', 'kp_1m_max', 'kp_last_3h_mean', 'storm_streak_days', 'days_since_last_storm', 'dst_min', 'dst_mean', 'dst_change', 'dst_recovery', 'log_xray_max', 'log_xray_mean', 'flare_m_plus_mins', 'log_xray_lag1', 'radio_burst_count', 'log_proton_10mev_max', 'log_electron_2mev_max', 'aurora_hemi_power_gw', 'noaa_g1_prob', 'sin_doy', 'cos_doy', 'semiannual_rm', 'kp_2_days_ago']
+EXTRA_FEATURES = ['bt_mean', 'bt_max', 'newell_mean', 'newell_max', 'newell_sum_3d', 'akasofu_mean', 'bz_south_frac', 'bz_south_int', 'bz_south_int_2d', 'bz_south_streak_mins', 'dp_dt_max', 'proton_temp_mean', 'temp_ratio_exp', 'plasma_beta_min', 'wind_change', 'wind_avg_3', 'wind_27_days_ago', 'bz_27_days_ago', 'kp_rec_max_26_28', 'newell_avg_2', 'coupling_trend', 'density_spike', 'ap_daily', 'kp_std', 'kp_1m_max', 'kp_last_3h_mean', 'storm_streak_days', 'days_since_last_storm', 'dst_min', 'dst_mean', 'dst_change', 'dst_recovery', 'log_xray_max', 'log_xray_mean', 'flare_m_plus_mins', 'log_xray_lag1', 'radio_burst_count', 'log_proton_10mev_max', 'log_electron_2mev_max', 'aurora_hemi_power_gw', 'noaa_g1_prob', 'sin_doy', 'cos_doy', 'semiannual_rm', 'kp_2_days_ago', 'cme_transit_hours', 'fast_wind_hours', 'shock_proxy', 'bz_min_2d']
 FEATURE_COLS = CORE_FEATURES + EXTRA_FEATURES
 KP_TO_AP = {0: 0, 1: 4, 2: 7, 3: 15, 4: 27, 5: 48, 6: 80, 7: 140, 8: 240, 9: 400}
 def fetch_first_available(urls):
@@ -150,7 +150,9 @@ def pull_noaa_realtime():
     sw['newell'] = np.where(valid_mag & sw['speed'].notna(), (sw['speed'].clip(lower=0)**(4/3)) * (bt_perp**(2/3)) * (sin_half**(8/3)), np.nan)
     sw['akasofu'] = np.where(valid_mag & sw['speed'].notna(), sw['speed'].clip(lower=0) * (sw['bt'].fillna(0.0)**2) * (sin_half**4), np.nan)
     sw['bz_south_dt'] = sw['bz_south'] * sw['dt_min']
-    daily_sw = sw.groupby('date').agg(wind_mean=('speed', 'mean'), wind_max=('speed', 'max'), bz_mean=('bz_gsm', 'mean'), bz_min=('bz_gsm', 'min'), bz_south_frac=('bz_strong_s', 'mean'), bz_south_int=('bz_south_dt', 'sum'), bz_south_streak_mins=('south_streak', 'max'), bt_mean=('bt', 'mean'), bt_max=('bt', 'max'), density_mean=('density', 'mean'), density_max=('density', 'max'), pressure_max=('pressure', 'max'), dp_dt_max=('dp_dt', 'max'), proton_temp_mean=('temperature', 'mean'), plasma_beta_min=('plasma_beta', 'min'), electric_max=('electric', 'max'), coupling_mean=('coupling', 'mean'), newell_mean=('newell', 'mean'), newell_max=('newell', 'max'), akasofu_mean=('akasofu', 'mean')).reset_index()
+    sw['fast_wind_dt'] = np.where(sw['speed'] >= 500.0, sw['dt_min'], 0.0)
+    daily_sw = sw.groupby('date').agg(wind_mean=('speed', 'mean'), wind_max=('speed', 'max'), bz_mean=('bz_gsm', 'mean'), bz_min=('bz_gsm', 'min'), bz_south_frac=('bz_strong_s', 'mean'), bz_south_int=('bz_south_dt', 'sum'), bz_south_streak_mins=('south_streak', 'max'), bt_mean=('bt', 'mean'), bt_max=('bt', 'max'), density_mean=('density', 'mean'), density_max=('density', 'max'), pressure_max=('pressure', 'max'), dp_dt_max=('dp_dt', 'max'), proton_temp_mean=('temperature', 'mean'), plasma_beta_min=('plasma_beta', 'min'), electric_max=('electric', 'max'), coupling_mean=('coupling', 'mean'), newell_mean=('newell', 'mean'), newell_max=('newell', 'max'), akasofu_mean=('akasofu', 'mean'), fast_wind_hours=('fast_wind_dt', 'sum')).reset_index()
+    daily_sw['fast_wind_hours'] = daily_sw['fast_wind_hours'] / 60.0
     daily_sw['bz_south_int'] = daily_sw['bz_south_int'] / 60.0
     flux_df = pd.DataFrame(fetch_first_available([b_sw + '/json/f107_cm_flux.json']))
     flux_df['date'] = pd.to_datetime(flux_df['time_tag']).dt.strftime('%Y-%m-%d')
@@ -298,6 +300,9 @@ def update_dataset():
     combined['sin_doy'] = np.sin(2.0 * np.pi * doy / 365.25)
     combined['cos_doy'] = np.cos(2.0 * np.pi * doy / 365.25)
     combined['semiannual_rm'] = np.cos(4.0 * np.pi * (doy - 80.0) / 365.25)
+    combined['cme_transit_hours'] = 1.5e6 / (combined['wind_max'].clip(lower=200.0) * 3600.0)
+    combined['shock_proxy'] = (combined['wind_max'] - combined['wind_mean']).clip(lower=0.0) * combined['density_spike'].fillna(1.0)
+    combined['bz_min_2d'] = combined['bz_min'].rolling(2, min_periods=1).min()
     combined['next_kp_max'] = combined['kp_max'].shift(-1)
     combined['storm'] = np.where(combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
     combined = combined.drop(columns=['next_kp_max'])
@@ -412,17 +417,21 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     print('Saved operational and diagnostic charts:', CHART_PNG, DIAG_PNG)
 def send_alerts(latest, thr):
     risk, f_date, prob = str(latest['risk_level']), str(latest['forecast_date']), float(latest['probability'])
+    noaa_g1 = latest.get('noaa_swpc_g1_prob', np.nan)
+    noaa_txt = f' | NOAA SWPC G1+: {float(noaa_g1):.1%}' if pd.notna(noaa_g1) else ''
     triggered = (prob >= thr) or (risk in ('MODERATE', 'HIGH'))
     title = f'Space Weather Alert: {risk} Storm Risk ({prob:.1%}) for {f_date}'
-    body = f'Forecast Date: {f_date} | Risk Level: {risk} | Probability: {prob:.2%} (Thr: {thr:.1%}, Kp >= 5.0)'
+    body = f'Forecast Date: {f_date} | Risk: {risk} | Ensemble Prob: {prob:.2%} (Thr: {thr:.1%}, Kp >= 5.0){noaa_txt}'
     gh_out = os.environ.get('GITHUB_OUTPUT')
     if gh_out:
         with open(gh_out, 'a') as f:
             f.write(f'alert_triggered={str(triggered).lower()}' + chr(10) + f'alert_title={title}' + chr(10) + f'alert_body={body}' + chr(10))
     webhook = os.environ.get('ALERT_WEBHOOK_URL', '').strip()
     if triggered and webhook:
-        payload = json.dumps({'text': f'{title} - {body}', 'content': f'{title} - {body}'}).encode('utf-8')
-        req = urllib.request.Request(webhook, data=payload, headers={'Content-Type': 'application/json', 'User-Agent': 'SpaceWeatherAlert/1.0'})
+        color = 16273737 if risk == 'HIGH' else 13801762
+        msg_dict = {'text': f'**{title}**' + chr(10) + body, 'content': f'**{title}**', 'embeds': [{'title': title, 'description': body, 'color': color}]}
+        payload = json.dumps(msg_dict).encode('utf-8')
+        req = urllib.request.Request(webhook, data=payload, headers={'Content-Type': 'application/json', 'User-Agent': 'SpaceWeatherAlert/2.0'})
         try:
             with urllib.request.urlopen(req, timeout=15) as resp: print('Webhook alert sent, status:', resp.status)
         except Exception as e: print('Webhook alert failed:', e)
