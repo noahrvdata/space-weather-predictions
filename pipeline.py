@@ -333,7 +333,7 @@ def compute_ece(y_true, y_prob, n_bins=10):
 def build_models():
     hgb = HistGradientBoostingClassifier(max_iter=400, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42)
     et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), ExtraTreesClassifier(n_estimators=400, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1))
-    lr = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), RobustScaler(), LogisticRegression(C=0.25, max_iter=1000, random_state=42))
+    lr = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), RobustScaler(quantile_range=(5.0, 95.0)), LogisticRegression(C=0.25, max_iter=1000, random_state=42))
     cv = TimeSeriesSplit(n_splits=4)
     return CalibratedClassifierCV(hgb, method='sigmoid', cv=cv), CalibratedClassifierCV(et, method='sigmoid', cv=cv), lr
 def optimize_blend_weights(y_true, p_list):
