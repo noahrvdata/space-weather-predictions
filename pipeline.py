@@ -232,7 +232,7 @@ def compute_ece(y_true, y_prob, n_bins=10):
     return float(ece)
 def build_models():
     hgb = HistGradientBoostingClassifier(max_iter=350, learning_rate=0.035, max_depth=5, min_samples_leaf=25, l2_regularization=1.0, random_state=42)
-    et = make_pipeline(SimpleImputer(strategy='median'), ExtraTreesClassifier(n_estimators=350, max_depth=10, min_samples_leaf=10, random_state=42, n_jobs=-1))
+    et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True), ExtraTreesClassifier(n_estimators=350, max_depth=10, min_samples_leaf=10, random_state=42, n_jobs=-1))
     return CalibratedClassifierCV(hgb, method='sigmoid', cv=TimeSeriesSplit(n_splits=4)), CalibratedClassifierCV(et, method='isotonic', cv=TimeSeriesSplit(n_splits=4))
 def predict_ensemble(cal_hgb, cal_et, X_df):
     return 0.65 * cal_hgb.predict_proba(X_df)[:, 1] + 0.35 * cal_et.predict_proba(X_df)[:, 1]
@@ -418,3 +418,153 @@ if __name__ == '__main__':
     df = update_dataset()
     forecasts = train_and_forecast(df)
     sync_kaggle(forecasts)
+def pull_noaa_benchmarks():
+    kp_map, g1_map = {}, {}
+    try:
+        raw = fetch_first_available(['https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json'])
+        fdf = to_swpc_df(raw)
+        fdf['forecast_date'] = pd.to_datetime(fdf['time_tag'], utc=True).dt.strftime('%Y-%m-%d')
+        fdf['kp'] = pd.to_numeric(fdf['kp'], errors='coerce')
+        kp_map = fdf.groupby('forecast_date')['kp'].max().to_dict()
+    except Exception as e: print('NOAA Kp forecast benchmark skip:', e)
+    try:
+        scales = fetch_first_available(['https://services.swpc.noaa.gov/products/noaa-scales.json'])
+        for _, entry in scales.items():
+            if isinstance(entry, dict) and 'DateStamp' in entry and 'G' in entry:
+                ds = str(entry['DateStamp'])
+                g_block = entry['G']
+                p_minor = pd.to_numeric(g_block.get('MinorProb', np.nan), errors='coerce')
+                p_major = pd.to_numeric(g_block.get('MajorProb', np.nan), errors='coerce')
+                if pd.notna(p_minor) or pd.notna(p_major):
+                    g1_map[ds] = float(np.nan_to_num(p_minor) + np.nan_to_num(p_major)) / 100.0
+    except Exception as e: print('NOAA scales benchmark skip:', e)
+    return kp_map, g1_map
+def update_dataset():
+    hist = pd.read_csv(DATASET_CSV) if os.path.exists(DATASET_CSV) else (pd.read_csv(SEED_CSV) if os.path.exists(SEED_CSV) else pd.DataFrame(columns=['date'] + FEATURE_COLS + ['storm', 'forecast_date']))
+    realtime = pull_noaa_realtime()
+    _, g1_map = pull_noaa_benchmarks()
+    hist['date'], realtime['date'] = hist['date'].astype(str), realtime['date'].astype(str)
+    combined = pd.concat([hist, realtime], ignore_index=True).sort_values('date').drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
+    for col in ['sunspots', 'solar_flux', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean']:
+        combined[col] = pd.to_numeric(combined[col], errors='coerce').ffill()
+    for col in EXTRA_FEATURES:
+        combined[col] = pd.to_numeric(combined[col], errors='coerce') if col in combined.columns else np.nan
+    dt_idx = pd.to_datetime(combined['date'])
+    combined['forecast_date'] = (dt_idx + pd.Timedelta(days=1)).dt.strftime('%Y-%m-%d')
+    mapped_g1 = combined['forecast_date'].map(g1_map)
+    combined['noaa_g1_prob'] = mapped_g1.combine_first(combined['noaa_g1_prob'])
+    combined['kp_avg_3'] = combined['kp_max'].rolling(3, min_periods=1).mean()
+    combined['kp_avg_7'] = combined['kp_max'].rolling(7, min_periods=1).mean()
+    combined['kp_avg_27'] = combined['kp_max'].rolling(27, min_periods=1).mean()
+    combined['kp_27_days_ago'] = combined['kp_max'].shift(27).fillna(combined['kp_max'])
+    combined['kp_2_days_ago'] = combined['kp_max'].shift(2).fillna(combined['kp_max'])
+    combined['kp_change'] = combined['kp_max'].diff().fillna(0.0)
+    combined['wind_change'] = combined['wind_max'].diff().fillna(0.0)
+    combined['wind_avg_3'] = combined['wind_max'].rolling(3, min_periods=1).mean()
+    combined['newell_avg_2'] = combined['newell_mean'].rolling(2, min_periods=1).mean()
+    combined['density_spike'] = combined['density_max'] / combined['density_mean'].replace(0.0, np.nan)
+    combined['dst_change'] = combined['dst_min'].diff()
+    combined['log_xray_lag1'] = combined['log_xray_max'].shift(1)
+    doy = dt_idx.dt.dayofyear.astype(float)
+    combined['sin_doy'] = np.sin(2.0 * np.pi * doy / 365.25)
+    combined['cos_doy'] = np.cos(2.0 * np.pi * doy / 365.25)
+    combined['next_kp_max'] = combined['kp_max'].shift(-1)
+    combined['storm'] = np.where(combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
+    combined = combined.drop(columns=['next_kp_max'])
+    combined.to_csv(DATASET_CSV, index=False)
+    return combined
+def compute_ece(y_true, y_prob, n_bins=10):
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    for i in range(n_bins):
+        hi = y_prob <= bins[i + 1] if i == n_bins - 1 else y_prob < bins[i + 1]
+        mask = (y_prob >= bins[i]) & hi
+        if np.any(mask): ece += np.abs(np.mean(y_true[mask]) - np.mean(y_prob[mask])) * (np.sum(mask) / len(y_true))
+    return float(ece)
+def build_models():
+    hgb = HistGradientBoostingClassifier(max_iter=350, learning_rate=0.035, max_depth=5, min_samples_leaf=25, l2_regularization=1.0, random_state=42)
+    et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True), ExtraTreesClassifier(n_estimators=350, max_depth=10, min_samples_leaf=10, random_state=42, n_jobs=-1))
+    return CalibratedClassifierCV(hgb, method='sigmoid', cv=TimeSeriesSplit(n_splits=4)), CalibratedClassifierCV(et, method='isotonic', cv=TimeSeriesSplit(n_splits=4))
+def predict_ensemble(cal_hgb, cal_et, X_df):
+    return 0.65 * cal_hgb.predict_proba(X_df)[:, 1] + 0.35 * cal_et.predict_proba(X_df)[:, 1]
+def render_charts(df, forecasts_all, metrics, y_val, val_probs):
+    obs_aligned = df[['forecast_date', 'wind_max', 'bz_min', 'dst_min']].drop_duplicates(subset=['forecast_date'], keep='last').copy()
+    obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
+    merged = forecasts_all.sort_values('forecast_date').tail(30).merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
+    dates = pd.to_datetime(merged['forecast_date'])
+    fig, axes = plt.subplots(3, 1, figsize=(12.5, 9.5), sharex=True, gridspec_kw={'hspace': 0.28})
+    fig.patch.set_facecolor('#0d1117')
+    for ax in axes:
+        ax.set_facecolor('#161b22')
+        ax.tick_params(colors='#c9d1d9', labelsize=8.5)
+        ax.grid(True, linestyle=':', alpha=0.22, color='#8b949e')
+        for spine in ax.spines.values(): spine.set_color('#30363d')
+    probs_pct = merged['probability'] * 100.0
+    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=4.5, linewidth=2, label='Ensemble Storm Prob (%)')
+    axes[0].fill_between(dates, probs_pct, color='#58a6ff', alpha=0.18)
+    if 'noaa_swpc_g1_prob' in merged.columns and merged['noaa_swpc_g1_prob'].notna().any():
+        axes[0].plot(dates, merged['noaa_swpc_g1_prob'] * 100.0, color='#79c0ff', linestyle=':', marker='d', markersize=4, linewidth=1.4, label='NOAA SWPC G1+ Prob (%)')
+    axes[0].axhline(11.0, color='#d29922', linestyle='--', linewidth=1, label='Moderate (11%)')
+    axes[0].axhline(50.0, color='#f85149', linestyle='--', linewidth=1, label='High (50%)')
+    storm_hits = merged[merged['actual_storm'] == 1.0]
+    if not storm_hits.empty:
+        axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=135, zorder=5, label='Verified Storm (Kp >= 5)')
+    axes[0].set_ylim(0, max(62.0, float(probs_pct.max()) * 1.25))
+    latest = merged.iloc[-1]
+    sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}]  |  OOF AUC: {metrics['roc_auc']:.3f}  |  PR-AUC: {metrics['avg_precision']:.3f}  |  BSS: {metrics['brier_skill_score']:+.3f}  |  ECE: {metrics['ece']:.3f}"
+    axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=26)
+    axes[0].set_ylabel('Storm Prob (%)', color='#c9d1d9')
+    axes[0].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=5)
+    valid_kp = merged[merged['kp_max'].notna()]
+    bar_colors = ['#f85149' if k >= 5.0 else '#3fb950' for k in valid_kp['kp_max']]
+    axes[1].bar(pd.to_datetime(valid_kp['forecast_date']), valid_kp['kp_max'], color=bar_colors, alpha=0.88, width=0.62, label='Observed Daily Max Kp')
+    axes[1].axhline(5.0, color='#f85149', linestyle='--', linewidth=1, label='G1 Storm Threshold (Kp 5.0)')
+    axes[1].set_ylim(0, 9.5)
+    axes[1].set_ylabel('Observed Kp Max', color='#c9d1d9')
+    axes[1].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=2)
+    l1 = axes[2].plot(dates, merged['wind_max'], color='#a371f7', marker='o', markersize=3.5, linewidth=1.8, label='Prior-Day Max Wind (km/s)')
+    axes[2].set_ylabel('Wind Speed (km/s)', color='#a371f7')
+    axes[2].set_ylim(250, max(750.0, float(merged['wind_max'].dropna().max()) * 1.12) if merged['wind_max'].notna().any() else 800)
+    ax2b = axes[2].twinx()
+    ax2b.spines['top'].set_visible(False)
+    ax2b.spines['right'].set_color('#ffa657')
+    l2 = ax2b.plot(dates, merged['bz_min'], color='#ffa657', linestyle='--', marker='s', markersize=3.5, linewidth=1.6, label='Prior-Day Min Bz (nT)')
+    l3 = ax2b.axhline(-5.0, color='#f85149', linestyle=':', linewidth=1.2, label='Southward IMF Trigger (-5 nT)')
+    ax2b.fill_between(dates, merged['bz_min'], -5.0, where=(merged['bz_min'] < -5.0), color='#f85149', alpha=0.22)
+    bz_low = float(merged['bz_min'].dropna().min()) if merged['bz_min'].notna().any() else -10.0
+    ax2b.set_ylim(min(-12.0, bz_low * 1.2), 10.0)
+    ax2b.set_ylabel('Min IMF Bz (nT)', color='#ffa657')
+    ax2b.tick_params(colors='#ffa657', labelsize=8.5)
+    lines = l1 + l2 + [l3]
+    axes[2].legend(lines, [ln.get_label() for ln in lines], loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=3)
+    loc = mdates.AutoDateLocator(minticks=6, maxticks=12)
+    axes[2].xaxis.set_major_locator(loc)
+    axes[2].xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
+    for ax in axes[:2]: ax.label_outer()
+    plt.savefig(CHART_PNG, dpi=160, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    fig2, (ax_r, ax_c) = plt.subplots(1, 2, figsize=(11.5, 4.8))
+    fig2.patch.set_facecolor('#0d1117')
+    for ax in (ax_r, ax_c):
+        ax.set_facecolor('#161b22')
+        ax.tick_params(colors='#c9d1d9', labelsize=8.5)
+        ax.grid(True, linestyle=':', alpha=0.22, color='#8b949e')
+        for spine in ax.spines.values(): spine.set_color('#30363d')
+    fpr, tpr, _ = roc_curve(y_val, val_probs)
+    ax_r.plot(fpr, tpr, color='#58a6ff', linewidth=2, label=f'OOF ROC Curve (AUC = {metrics["roc_auc"]:.3f})')
+    ax_r.plot([0, 1], [0, 1], color='#8b949e', linestyle='--', linewidth=1, label='Random Baseline')
+    ax_r.set_title('Expanding-Window OOF ROC Discrimination', color='#f0f6fc', fontsize=10, fontweight='bold')
+    ax_r.set_xlabel('False Positive Rate', color='#c9d1d9')
+    ax_r.set_ylabel('True Positive Rate', color='#c9d1d9')
+    ax_r.legend(loc='lower right', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
+    prob_true, prob_pred = calibration_curve(y_val, val_probs, n_bins=8, strategy='quantile')
+    ax_c.plot(prob_pred, prob_true, color='#3fb950', marker='o', linewidth=2, label=f'Calibrated Ensemble (ECE = {metrics["ece"]:.3f})')
+    ax_c.plot([0, 1], [0, 1], color='#8b949e', linestyle='--', linewidth=1, label='Perfect Calibration')
+    ax_c.set_title('Probability Reliability Curve', color='#f0f6fc', fontsize=10, fontweight='bold')
+    ax_c.set_xlabel('Predicted Storm Probability', color='#c9d1d9')
+    ax_c.set_ylabel('Observed Storm Frequency', color='#c9d1d9')
+    ax_c.legend(loc='upper left', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
+    plt.tight_layout()
+    plt.savefig(DIAG_PNG, dpi=160, bbox_inches='tight', pad_inches=0.25, facecolor=fig2.get_facecolor())
+    plt.close(fig2)
+    print('Saved operational and diagnostic charts:', CHART_PNG, DIAG_PNG)
