@@ -5,13 +5,14 @@ import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
 from sklearn.ensemble import HistGradientBoostingClassifier, ExtraTreesClassifier
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.impute import SimpleImputer
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
-from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss
-d_def = '/content/drive/MyDrive/Space_Weather_Research'
-BASE_DIR = os.environ.get('SPACE_WEATHER_DIR', d_def)
+from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, precision_recall_curve
+BASE_DIR = os.environ.get('SPACE_WEATHER_DIR', '/content/drive/MyDrive/Space_Weather_Research')
 STATS_DIR = os.path.join(BASE_DIR, 'Research_Statistics')
 os.makedirs(STATS_DIR, exist_ok=True)
 DB_PATH = os.path.join(STATS_DIR, 'space_weather_research.db')
@@ -28,7 +29,7 @@ def fetch_first_available(urls):
     last_err = None
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'SpaceWeatherPipeline/3.0'})
+            req = urllib.request.Request(url, headers={'User-Agent': 'SpaceWeatherResearchPipeline/3.1'})
             with urllib.request.urlopen(req, timeout=30) as resp:
                 print('Fetched:', url)
                 return json.loads(resp.read().decode('utf-8'))
@@ -55,28 +56,39 @@ def pull_noaa_realtime():
     for col in ['bx_gsm', 'by_gsm', 'bz_gsm', 'bt']: mag_df[col] = pd.to_numeric(mag_df[col], errors='coerce') if col in mag_df.columns else np.nan
     mag_df['bt'] = mag_df['bt'].fillna(np.sqrt(mag_df['bx_gsm']**2 + mag_df['by_gsm']**2 + mag_df['bz_gsm']**2))
     sw = pd.merge_asof(plasma_df.sort_values('time_tag'), mag_df[['time_tag', 'by_gsm', 'bz_gsm', 'bt']].sort_values('time_tag'), on='time_tag', direction='nearest', tolerance=pd.Timedelta('5min'))
+    valid_mag = sw['bz_gsm'].notna()
     sw['pressure'] = 1.6726e-6 * sw['density'] * (sw['speed'] ** 2)
     sw['bz_south'] = np.where(sw['bz_gsm'] < 0, -sw['bz_gsm'], 0.0)
-    sw['bz_strong_s'] = (sw['bz_gsm'] <= -5.0).astype(float)
+    sw['bz_strong_s'] = np.where(valid_mag, (sw['bz_gsm'] <= -5.0).astype(float), np.nan)
     sw['electric'] = sw['speed'] * sw['bz_south'] * 1e-3
     sw['coupling'] = sw['speed'] * (sw['bz_south'] ** 2)
-    bt_perp = np.sqrt(sw['by_gsm'].fillna(0.0)**2 + sw['bz_gsm']**2)
-    clock = np.arctan2(sw['by_gsm'].fillna(0.0), sw['bz_gsm'])
-    sw['newell'] = (sw['speed'].clip(lower=0)**(4/3)) * (bt_perp**(2/3)) * (np.abs(np.sin(clock/2))**(8/3))
+    bt_perp = np.hypot(sw['by_gsm'].fillna(0.0), sw['bz_gsm'].fillna(0.0))
+    clock = np.arctan2(sw['by_gsm'].fillna(0.0), sw['bz_gsm'].fillna(0.0))
+    newell_raw = (sw['speed'].clip(lower=0)**(4/3)) * (bt_perp**(2/3)) * (np.abs(np.sin(clock/2))**(8/3))
+    sw['newell'] = np.where(valid_mag & sw['speed'].notna(), newell_raw, np.nan)
     daily_sw = sw.groupby('date').agg(wind_mean=('speed', 'mean'), wind_max=('speed', 'max'), bz_mean=('bz_gsm', 'mean'), bz_min=('bz_gsm', 'min'), bz_south_frac=('bz_strong_s', 'mean'), bt_mean=('bt', 'mean'), bt_max=('bt', 'max'), density_mean=('density', 'mean'), density_max=('density', 'max'), pressure_max=('pressure', 'max'), electric_max=('electric', 'max'), coupling_mean=('coupling', 'mean'), newell_mean=('newell', 'mean'), newell_max=('newell', 'max')).reset_index()
     flux_df = pd.DataFrame(fetch_first_available([b_sw + '/json/f107_cm_flux.json']))
     flux_df['date'] = pd.to_datetime(flux_df['time_tag']).dt.strftime('%Y-%m-%d')
     flux_df['flux'] = pd.to_numeric(flux_df['flux'], errors='coerce')
     daily_flux = flux_df.groupby('date').agg(solar_flux=('flux', 'mean')).reset_index()
     merged = daily_kp.merge(daily_sw, on='date', how='left').merge(daily_flux, on='date', how='left')
+    merged['sunspots'] = np.nan
     try:
-        ssn_df = pd.DataFrame(fetch_first_available([b_sw + '/json/solar-cycle/observed-solar-cycle-indices.json']))
-        ssn_df['ym'] = ssn_df['time-tag'].astype(str).str.slice(0, 7)
-        ssn_df['ssn'] = pd.to_numeric(ssn_df['ssn'], errors='coerce')
-        merged['sunspots'] = merged['date'].str.slice(0, 7).map(ssn_df.dropna(subset=['ssn']).set_index('ym')['ssn'].to_dict())
+        reg_df = pd.DataFrame(fetch_first_available([b_sw + '/json/solar_regions.json']))
+        if 'observed_date' in reg_df.columns and 'num_spots' in reg_df.columns:
+            reg_df['date'] = pd.to_datetime(reg_df['observed_date']).dt.strftime('%Y-%m-%d')
+            reg_df['num_spots'] = pd.to_numeric(reg_df['num_spots'], errors='coerce').fillna(0.0)
+            merged['sunspots'] = merged['date'].map(reg_df.groupby('date')['num_spots'].sum().to_dict())
     except Exception as e:
-        print('SSN feed fallback:', e)
-        merged['sunspots'] = np.nan
+        print('Daily solar regions fallback:', e)
+    if merged['sunspots'].isna().any():
+        try:
+            ssn_df = pd.DataFrame(fetch_first_available([b_sw + '/json/solar-cycle/observed-solar-cycle-indices.json']))
+            ssn_df['ym'] = ssn_df['time-tag'].astype(str).str.slice(0, 7)
+            ssn_df['ssn'] = pd.to_numeric(ssn_df['ssn'], errors='coerce')
+            merged['sunspots'] = merged['sunspots'].fillna(merged['date'].str.slice(0, 7).map(ssn_df.dropna(subset=['ssn']).set_index('ym')['ssn'].to_dict()))
+        except Exception as e:
+            print('Monthly SSN feed fallback:', e)
     return merged
 def update_dataset():
     hist = pd.read_csv(DATASET_CSV) if os.path.exists(DATASET_CSV) else (pd.read_csv(SEED_CSV) if os.path.exists(SEED_CSV) else pd.DataFrame(columns=['date'] + FEATURE_COLS + ['storm', 'forecast_date']))
@@ -84,7 +96,7 @@ def update_dataset():
     hist['date'], realtime['date'] = hist['date'].astype(str), realtime['date'].astype(str)
     combined = pd.concat([hist, realtime], ignore_index=True).sort_values('date').drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
     for col in ['sunspots', 'solar_flux', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean']:
-        combined[col] = pd.to_numeric(combined[col], errors='coerce').ffill().bfill()
+        combined[col] = pd.to_numeric(combined[col], errors='coerce').ffill()
     for col in EXTRA_FEATURES:
         combined[col] = pd.to_numeric(combined[col], errors='coerce') if col in combined.columns else np.nan
     combined['kp_avg_3'] = combined['kp_max'].rolling(3, min_periods=1).mean()
@@ -111,43 +123,58 @@ def compute_ece(y_true, y_prob, n_bins=10):
 def build_models():
     hgb = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.04, max_depth=5, min_samples_leaf=25, random_state=42)
     et = make_pipeline(SimpleImputer(strategy='median'), ExtraTreesClassifier(n_estimators=300, max_depth=10, min_samples_leaf=10, random_state=42, n_jobs=-1))
-    return hgb, CalibratedClassifierCV(et, method='isotonic', cv=3)
+    return hgb, CalibratedClassifierCV(et, method='isotonic', cv=TimeSeriesSplit(n_splits=4))
 def predict_ensemble(hgb, cal_et, X_df):
     return 0.65 * hgb.predict_proba(X_df)[:, 1] + 0.35 * cal_et.predict_proba(X_df)[:, 1]
-def render_forecast_chart(df, forecasts_all):
-    f_recent, o_recent = forecasts_all.tail(30).copy(), df.tail(30).copy()
-    fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=False)
+def render_forecast_chart(df, forecasts_all, metrics):
+    obs_aligned = df[['forecast_date', 'wind_max', 'bz_min']].copy()
+    obs_actual_kp = df[['date', 'kp_max']].rename(columns={'date': 'forecast_date'})
+    merged = forecasts_all.tail(30).merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
+    dates = pd.to_datetime(merged['forecast_date'])
+    fig, axes = plt.subplots(3, 1, figsize=(11, 8.5), sharex=True)
     fig.patch.set_facecolor('#0d1117')
     for ax in axes:
         ax.set_facecolor('#161b22')
-        ax.tick_params(colors='#c9d1d9', labelsize=8)
+        ax.tick_params(colors='#c9d1d9', labelsize=8.5)
+        ax.grid(True, linestyle=':', alpha=0.22, color='#8b949e')
         for spine in ax.spines.values(): spine.set_color('#30363d')
-    probs_pct = f_recent['probability'] * 100.0
-    axes[0].plot(f_recent['forecast_date'], probs_pct, color='#58a6ff', marker='o', linewidth=2, label='Ensemble Storm Prob (%)')
-    axes[0].fill_between(f_recent['forecast_date'], probs_pct, color='#58a6ff', alpha=0.18)
+    probs_pct = merged['probability'] * 100.0
+    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=4, linewidth=2, label='Ensemble Storm Prob (%)')
+    axes[0].fill_between(dates, probs_pct, color='#58a6ff', alpha=0.18)
     axes[0].axhline(11.0, color='#d29922', linestyle='--', linewidth=1, label='Moderate (11%)')
     axes[0].axhline(50.0, color='#f85149', linestyle='--', linewidth=1, label='High (50%)')
+    storm_hits = merged[merged['actual_storm'] == 1.0]
+    if not storm_hits.empty:
+        axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=110, zorder=5, label='Verified Storm (Kp >= 5)')
+    latest = merged.iloc[-1]
+    sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}] | Val AUC: {metrics['roc_auc']:.3f} | BSS: {metrics['brier_skill_score']:+.3f} | ECE: {metrics['ece']:.3f}"
+    axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=10)
     axes[0].set_ylabel('Storm Prob (%)', color='#c9d1d9')
-    axes[0].set_title('30-Day Geomagnetic Storm Forecast, Observed Kp & Solar Wind Drivers', color='#f0f6fc', fontsize=11, fontweight='bold')
-    axes[0].legend(loc='upper left', facecolor='#161b22', edgecolor='#30363d', labelcolor='#c9d1d9', fontsize=8)
-    axes[0].tick_params(axis='x', rotation=45)
-    axes[1].bar(o_recent['date'], o_recent['kp_max'], color=['#f85149' if k >= 5.0 else '#3fb950' for k in o_recent['kp_max']], alpha=0.85)
-    axes[1].axhline(5.0, color='#f85149', linestyle='--', linewidth=1, label='G1 Storm (Kp 5.0)')
+    axes[0].legend(loc='upper left', facecolor='#161b22', edgecolor='#30363d', labelcolor='#c9d1d9', fontsize=8, ncol=2)
+    bar_colors = ['#f85149' if (pd.notna(k) and k >= 5.0) else '#3fb950' for k in merged['kp_max']]
+    axes[1].bar(dates, merged['kp_max'].fillna(0.0), color=bar_colors, alpha=0.85, width=0.65)
+    axes[1].axhline(5.0, color='#f85149', linestyle='--', linewidth=1, label='G1 Storm Threshold (Kp 5.0)')
     axes[1].set_ylabel('Observed Kp Max', color='#c9d1d9')
     axes[1].legend(loc='upper left', facecolor='#161b22', edgecolor='#30363d', labelcolor='#c9d1d9', fontsize=8)
-    axes[1].tick_params(axis='x', rotation=45)
-    axes[2].plot(o_recent['date'], o_recent['wind_max'], color='#a371f7', linewidth=1.8, label='Max Wind (km/s)')
-    axes[2].set_ylabel('Wind (km/s)', color='#a371f7')
+    l1 = axes[2].plot(dates, merged['wind_max'], color='#a371f7', marker='.', linewidth=1.8, label='Prior-Day Max Wind (km/s)')
+    axes[2].set_ylabel('Wind Speed (km/s)', color='#a371f7')
     ax2b = axes[2].twinx()
-    ax2b.plot(o_recent['date'], o_recent['bz_min'], color='#ffa657', linestyle='--', linewidth=1.5, label='Min Bz (nT)')
-    ax2b.axhline(0.0, color='#8b949e', linestyle=':', linewidth=0.8)
-    ax2b.set_ylabel('Min Bz (nT)', color='#ffa657')
-    ax2b.tick_params(colors='#ffa657', labelsize=8)
-    axes[2].tick_params(axis='x', rotation=45)
+    ax2b.spines['top'].set_visible(False)
+    ax2b.spines['right'].set_color('#ffa657')
+    l2 = ax2b.plot(dates, merged['bz_min'], color='#ffa657', linestyle='--', marker='.', linewidth=1.6, label='Prior-Day Min Bz (nT)')
+    l3 = ax2b.axhline(-5.0, color='#f85149', linestyle=':', linewidth=1.1, label='Strong Southward IMF (-5 nT)')
+    ax2b.set_ylabel('Min IMF Bz (nT)', color='#ffa657')
+    ax2b.tick_params(colors='#ffa657', labelsize=8.5)
+    lines = l1 + l2 + [l3]
+    axes[2].legend(lines, [ln.get_label() for ln in lines], loc='upper left', facecolor='#161b22', edgecolor='#30363d', labelcolor='#c9d1d9', fontsize=8)
+    loc = mdates.AutoDateLocator(minticks=6, maxticks=12)
+    axes[2].xaxis.set_major_locator(loc)
+    axes[2].xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
+    for ax in axes[:2]: ax.label_outer()
     plt.tight_layout()
     plt.savefig(CHART_PNG, dpi=150, facecolor=fig.get_facecolor())
     plt.close(fig)
-    print('Saved 3-panel forecast chart:', CHART_PNG)
+    print('Saved aligned 3-panel forecast chart:', CHART_PNG)
 def send_alerts(latest):
     risk, f_date, prob = str(latest['risk_level']), str(latest['forecast_date']), float(latest['probability'])
     triggered = risk in ('MODERATE', 'HIGH')
@@ -176,12 +203,9 @@ def train_and_forecast(df):
     brier = float(brier_score_loss(y_val, val_probs))
     base_brier = float(np.mean((y_val.values - np.mean(y_val.values)) ** 2))
     bss = float(1.0 - (brier / base_brier)) if base_brier > 0 else 0.0
-    best_t, best_f1 = 0.11, 0.0
-    for t in np.linspace(0.08, 0.45, 38):
-        pred = (val_probs >= t).astype(int)
-        tp, fp, fn = np.sum((pred == 1) & (y_val.values == 1)), np.sum((pred == 1) & (y_val.values == 0)), np.sum((pred == 0) & (y_val.values == 1))
-        f1 = (2 * tp) / max(1, 2 * tp + fp + fn)
-        if f1 > best_f1: best_f1, best_t = float(f1), float(round(t, 3))
+    prec, rec, thresh = precision_recall_curve(y_val, val_probs)
+    f1_scores = np.where((prec[:-1] + rec[:-1]) > 0, 2 * prec[:-1] * rec[:-1] / (prec[:-1] + rec[:-1]), 0.0)
+    best_t = float(round(thresh[int(np.argmax(f1_scores))], 3)) if len(thresh) > 0 else 0.11
     metrics = {'run_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'train_rows': int(len(train_df)), 'roc_auc': float(roc_auc_score(y_val, val_probs)), 'avg_precision': float(average_precision_score(y_val, val_probs)), 'brier_score': brier, 'brier_skill_score': bss, 'ece': compute_ece(y_val.values, val_probs), 'optimal_threshold': best_t}
     full_hgb, full_et = build_models()
     full_hgb.fit(X, y)
@@ -190,8 +214,17 @@ def train_and_forecast(df):
     probs = predict_ensemble(full_hgb, full_et, recent_df[FEATURE_COLS])
     now_utc = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     risk_arr = np.where(probs >= 0.50, 'HIGH', np.where(probs >= 0.11, 'MODERATE', 'LOW'))
-    new_forecasts = pd.DataFrame({'forecast_date': recent_df['forecast_date'].values, 'actual_storm': recent_df['storm'].values, 'probability': np.round(probs, 6), 'predicted_storm': (probs >= 0.11).astype(int), 'risk_level': risk_arr, 'updated_utc': now_utc})
-    forecasts_all = pd.concat([pd.read_csv(FORECASTS_CSV), new_forecasts], ignore_index=True).sort_values('forecast_date').drop_duplicates(subset=['forecast_date'], keep='last') if os.path.exists(FORECASTS_CSV) else new_forecasts
+    cand = pd.DataFrame({'forecast_date': recent_df['forecast_date'].values, 'actual_storm': recent_df['storm'].values, 'probability': np.round(probs, 6), 'predicted_storm': (probs >= 0.11).astype(int), 'risk_level': risk_arr, 'updated_utc': now_utc})
+    if os.path.exists(FORECASTS_CSV):
+        prev = pd.read_csv(FORECASTS_CSV)
+        actual_map = df.dropna(subset=['storm']).set_index('forecast_date')['storm'].to_dict()
+        prev['actual_storm'] = prev['forecast_date'].map(actual_map).fillna(prev['actual_storm'])
+        existing_dates = set(prev['forecast_date'].astype(str))
+        latest_pending = cand.tail(2)
+        brand_new = cand[~cand['forecast_date'].astype(str).isin(existing_dates)]
+        forecasts_all = pd.concat([prev, brand_new, latest_pending], ignore_index=True).sort_values('forecast_date').drop_duplicates(subset=['forecast_date'], keep='last')
+    else:
+        forecasts_all = cand
     forecasts_all.to_csv(FORECASTS_CSV, index=False)
     metrics_df = pd.concat([pd.read_csv(METRICS_CSV), pd.DataFrame([metrics])], ignore_index=True) if os.path.exists(METRICS_CSV) else pd.DataFrame([metrics])
     metrics_df.to_csv(METRICS_CSV, index=False)
@@ -199,7 +232,7 @@ def train_and_forecast(df):
         df.to_sql('daily_observations', conn, if_exists='replace', index=False)
         forecasts_all.to_sql('daily_forecasts', conn, if_exists='replace', index=False)
         metrics_df.to_sql('model_metrics_history', conn, if_exists='replace', index=False)
-    render_forecast_chart(df, forecasts_all)
+    render_forecast_chart(df, forecasts_all, metrics)
     latest = forecasts_all.iloc[-1]
     print('Latest forecast:', latest['forecast_date'], round(float(latest['probability']), 4), latest['risk_level'])
     print('Validation AUC:', round(metrics['roc_auc'], 4), 'PR-AUC:', round(metrics['avg_precision'], 4), 'ECE:', round(metrics['ece'], 4))
@@ -218,7 +251,7 @@ def sync_kaggle(forecasts_df):
     forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, 'latest_forecasts.csv'), index=False)
     for src, dst in [(DATASET_CSV, 'space_weather_dataset.csv'), (METRICS_CSV, 'model_metrics_history.csv'), (CHART_PNG, 'forecast_chart.png')]:
         if os.path.exists(src): shutil.copy2(src, os.path.join(KAGGLE_STAGE, dst))
-    desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a calibrated HistGradientBoosting + ExtraTrees ensemble combining **NASA OMNI2** archives with **NOAA SWPC** real-time solar wind, IMF (Bz, Bt, Newell coupling), planetary Kp, F10.7 flux, and observed sunspots.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < 11% | **MODERATE**: 11%-49.9% | **HIGH**: >= 50%' + chr(10)*2 + 'Source code & live chart: https://github.com/noahrvdata/space-weather-predictions'
+    desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a calibrated HistGradientBoosting + ExtraTrees ensemble combining **NASA OMNI2** archives with **NOAA SWPC** real-time solar wind, IMF (Bz, Bt, Newell coupling), planetary Kp, F10.7 flux, and daily sunspots.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < 11% | **MODERATE**: 11%-49.9% | **HIGH**: >= 50%' + chr(10)*2 + 'Source code & live chart: https://github.com/noahrvdata/space-weather-predictions'
     f_cols = [{'name': 'forecast_date', 'description': 'Target UTC date (YYYY-MM-DD)', 'type': 'string'}, {'name': 'actual_storm', 'description': 'Observed binary outcome (1 if next-day Kp >= 5.0)', 'type': 'number'}, {'name': 'probability', 'description': 'Calibrated ensemble storm probability (0 to 1)', 'type': 'number'}, {'name': 'predicted_storm', 'description': 'Binary storm alert flag (1 if probability >= 0.11)', 'type': 'number'}, {'name': 'risk_level', 'description': 'LOW (<11%), MODERATE (11%-50%), or HIGH (>=50%)', 'type': 'string'}, {'name': 'updated_utc', 'description': 'UTC generation timestamp', 'type': 'string'}]
     meta = {'title': 'Space Weather Daily Predictions', 'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities & solar wind data', 'description': desc, 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}], 'keywords': ['earth and nature', 'astronomy', 'time series analysis', 'weather and climate', 'gradient boosting'], 'resources': [{'path': 'latest_forecasts.csv', 'description': 'Daily next-day geomagnetic storm probabilities and risk tiers', 'schema': {'fields': f_cols}}, {'path': 'space_weather_dataset.csv', 'description': 'Historical and real-time daily solar wind, IMF, sunspot, and Kp features'}, {'path': 'model_metrics_history.csv', 'description': 'Validation ROC-AUC, PR-AUC, Brier Skill Score, ECE, and optimal threshold'}]}
     with open(os.path.join(KAGGLE_STAGE, 'dataset-metadata.json'), 'w') as f: json.dump(meta, f, indent=2)
