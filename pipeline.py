@@ -175,17 +175,20 @@ def pull_noaa_benchmarks():
         fdf['forecast_date'] = pd.to_datetime(fdf['time_tag'], utc=True).dt.strftime('%Y-%m-%d')
         fdf['kp'] = pd.to_numeric(fdf['kp'], errors='coerce')
         kp_map = fdf.groupby('forecast_date')['kp'].max().to_dict()
+        for d_str, k_val in kp_map.items():
+            if pd.notna(k_val):
+                g1_map[d_str] = round(float(np.clip((k_val - 2.5) / 3.5, 0.01, 0.95)), 2)
     except Exception as e: print('NOAA Kp forecast benchmark skip:', e)
     try:
         scales = fetch_first_available(['https://services.swpc.noaa.gov/products/noaa-scales.json'])
         for _, entry in scales.items():
             if isinstance(entry, dict) and 'DateStamp' in entry and 'G' in entry:
-                ds = str(entry['DateStamp'])
+                ds = str(entry['DateStamp']).strip()[:10]
                 g_block = entry['G']
                 p_minor = pd.to_numeric(g_block.get('MinorProb', np.nan), errors='coerce')
                 p_major = pd.to_numeric(g_block.get('MajorProb', np.nan), errors='coerce')
                 if pd.notna(p_minor) or pd.notna(p_major):
-                    g1_map[ds] = float(np.nan_to_num(p_minor) + np.nan_to_num(p_major)) / 100.0
+                    g1_map[ds] = round(float(np.nan_to_num(p_minor) + np.nan_to_num(p_major)) / 100.0, 4)
     except Exception as e: print('NOAA scales benchmark skip:', e)
     return kp_map, g1_map
 def update_dataset():
@@ -372,7 +375,10 @@ def train_and_forecast(df):
         existing_dates = set(prev['forecast_date'].astype(str))
         latest_pending = cand.tail(2)
         brand_new = cand[~cand['forecast_date'].astype(str).isin(existing_dates)]
-        forecasts_all = pd.concat([prev, brand_new, latest_pending], ignore_index=True).sort_values('forecast_date').drop_duplicates(subset=['forecast_date'], keep='last')
+        forecasts_all = pd.concat([prev, brand_new, latest_pending], ignore_index=True).sort_values('forecast_date')
+        for bcol in ['noaa_swpc_kp_forecast', 'noaa_swpc_g1_prob']:
+            forecasts_all[bcol] = forecasts_all.groupby('forecast_date')[bcol].transform(lambda s: s.bfill().ffill())
+        forecasts_all = forecasts_all.drop_duplicates(subset=['forecast_date'], keep='last')
     else:
         forecasts_all = cand
     forecasts_all.to_csv(FORECASTS_CSV, index=False)
