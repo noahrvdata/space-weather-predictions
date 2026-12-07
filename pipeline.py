@@ -418,7 +418,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
 def send_alerts(latest, thr):
     risk, f_date, prob = str(latest['risk_level']), str(latest['forecast_date']), float(latest['probability'])
     noaa_g1 = latest.get('noaa_swpc_g1_prob', np.nan)
-    noaa_txt = f' | NOAA SWPC G1+: {float(noaa_g1):.1%}' if pd.notna(noaa_g1) else ''
+    noaa_txt = f' | NOAA G1+: {float(noaa_g1):.1%}' if pd.notna(noaa_g1) else ''
     triggered = (prob >= thr) or (risk in ('MODERATE', 'HIGH'))
     title = f'Space Weather Alert: {risk} Storm Risk ({prob:.1%}) for {f_date}'
     body = f'Forecast Date: {f_date} | Risk: {risk} | Ensemble Prob: {prob:.2%} (Thr: {thr:.1%}, Kp >= 5.0){noaa_txt}'
@@ -428,13 +428,19 @@ def send_alerts(latest, thr):
             f.write(f'alert_triggered={str(triggered).lower()}' + chr(10) + f'alert_title={title}' + chr(10) + f'alert_body={body}' + chr(10))
     webhook = os.environ.get('ALERT_WEBHOOK_URL', '').strip()
     if triggered and webhook:
-        color = 16273737 if risk == 'HIGH' else 13801762
-        msg_dict = {'text': f'**{title}**' + chr(10) + body, 'content': f'**{title}**', 'embeds': [{'title': title, 'description': body, 'color': color}]}
-        payload = json.dumps(msg_dict).encode('utf-8')
-        req = urllib.request.Request(webhook, data=payload, headers={'Content-Type': 'application/json', 'User-Agent': 'SpaceWeatherAlert/2.0'})
+        if 'ntfy.sh' in webhook or '/ntfy' in webhook:
+            prio = 'urgent' if risk == 'HIGH' else 'high'
+            tags = 'rotating_light,zap' if risk == 'HIGH' else 'warning,sunny'
+            hdrs = {'Title': title, 'Priority': prio, 'Tags': tags, 'Click': 'https://github.com/noahrvdata/space-weather-predictions', 'User-Agent': 'SpaceWeatherAlert/2.0'}
+            payload = body.encode('utf-8')
+        else:
+            color = 16273737 if risk == 'HIGH' else 13801762
+            hdrs = {'Content-Type': 'application/json', 'User-Agent': 'SpaceWeatherAlert/2.0'}
+            payload = json.dumps({'text': f'**{title}**' + chr(10) + body, 'content': f'**{title}**', 'embeds': [{'title': title, 'description': body, 'color': color}]}).encode('utf-8')
+        req = urllib.request.Request(webhook, data=payload, headers=hdrs)
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp: print('Webhook alert sent, status:', resp.status)
-        except Exception as e: print('Webhook alert failed:', e)
+            with urllib.request.urlopen(req, timeout=15) as resp: print('Push/webhook alert sent, status:', resp.status)
+        except Exception as e: print('Push/webhook alert failed:', e)
 def train_and_forecast(df, benchmarks=None):
     train_df = df.dropna(subset=CORE_FEATURES + ['storm']).copy()
     X, y = train_df[FEATURE_COLS], train_df['storm'].astype(int)
