@@ -318,7 +318,7 @@ def sync_kaggle(forecasts_df):
     ]
     meta = {
         'title': 'Space Weather Daily Predictions',
-        'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities, solar wind physics & model calibration metrics',
+        'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities & solar wind data',
         'description': chr(10).join(desc_lines),
         'id': f'{user}/space-weather-daily-predictions',
         'licenses': [{'name': 'CC0-1.0'}],
@@ -340,7 +340,7 @@ def sync_kaggle(forecasts_df):
         print('KAGGLE CREATE STDOUT:', res2.stdout)
         print('KAGGLE CREATE STDERR:', res2.stderr)
         if res2.returncode != 0:
-            raise RuntimeError(f'Kaggle sync failed: {res.stderr} | {res2.stderr}')
+            raise RuntimeError(f'Kaggle sync failed: {res.stdout} {res.stderr} | {res2.stdout} {res2.stderr}')
 
 if __name__ == '__main__':
     df = update_dataset()
