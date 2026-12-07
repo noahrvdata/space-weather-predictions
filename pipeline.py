@@ -6,6 +6,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+from concurrent.futures import ThreadPoolExecutor
 from scipy.optimize import minimize
 from sklearn.ensemble import HistGradientBoostingClassifier, ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
@@ -45,69 +46,48 @@ def fetch_first_available(urls):
 def to_swpc_df(raw, rename_map=None):
     df = pd.DataFrame(raw[1:], columns=raw[0]) if isinstance(raw, list) and len(raw) > 1 and isinstance(raw[0], list) else pd.DataFrame(raw)
     return df.rename(columns=rename_map) if rename_map else df
+def _fetch_omni_year(yr):
+    url = f'https://spdf.gsfc.nasa.gov/pub/data/omni/low_res_omni/omni2_{yr}.dat'
+    try:
+        raw = pd.read_csv(url, sep=r'\s+', header=None, usecols=[0, 1, 8, 15, 16, 22, 23, 24, 39, 40, 50], names=['yr', 'doy', 'bt', 'by', 'bz', 'ptemp', 'dens', 'spd', 'ap', 'dst', 'p10'], encoding='latin-1')
+        raw.loc[raw['bt'] >= 900, 'bt'] = np.nan
+        raw.loc[raw['by'].abs() >= 900, 'by'] = np.nan
+        raw.loc[raw['bz'].abs() >= 900, 'bz'] = np.nan
+        raw.loc[raw['ptemp'] >= 9999990, 'ptemp'] = np.nan
+        raw.loc[raw['dens'] >= 900, 'dens'] = np.nan
+        raw.loc[raw['spd'] >= 9000, 'spd'] = np.nan
+        raw.loc[raw['ap'] >= 900, 'ap'] = np.nan
+        raw.loc[raw['dst'].abs() >= 9000, 'dst'] = np.nan
+        raw.loc[raw['p10'] >= 90000, 'p10'] = np.nan
+        raw['date'] = (pd.to_datetime(raw['yr'].astype(str) + '-01-01') + pd.to_timedelta(raw['doy'] - 1, unit='D')).dt.strftime('%Y-%m-%d')
+        valid_bz = raw['bz'].notna()
+        raw['bz_s5'] = np.where(valid_bz, (raw['bz'] <= -5.0).astype(float), np.nan)
+        raw['bz_si'] = np.where(raw['bz'] < 0, -raw['bz'], 0.0)
+        bt_p = np.hypot(raw['by'].fillna(0.0), raw['bz'].fillna(0.0))
+        clk = np.arctan2(raw['by'].fillna(0.0), raw['bz'].fillna(0.0))
+        sh = np.abs(np.sin(clk / 2.0))
+        raw['nw'] = np.where(valid_bz & raw['spd'].notna(), (raw['spd'].clip(lower=0)**(4/3)) * (bt_p**(2/3)) * (sh**(8/3)), np.nan)
+        raw['ak'] = np.where(raw['bt'].notna() & raw['spd'].notna(), raw['spd'].clip(lower=0) * (raw['bt']**2) * (sh**4), np.nan)
+        p_mag = ((raw['bt'] * 1e-9) ** 2) / (2.0 * 1.256637e-6)
+        p_th = (raw['dens'] * 1e6) * 1.380649e-23 * raw['ptemp']
+        raw['beta'] = np.where((p_mag > 0) & p_th.notna(), p_th / p_mag, np.nan)
+        g = raw.groupby('date', as_index=False).agg(bt_m=('bt', 'mean'), bt_x=('bt', 'max'), bz_sf=('bz_s5', 'mean'), bz_si=('bz_si', 'sum'), nw_m=('nw', 'mean'), nw_x=('nw', 'max'), ak_m=('ak', 'mean'), pt_m=('ptemp', 'mean'), beta_min=('beta', 'min'), ap_m=('ap', 'mean'), dst_x=('dst', 'min'), dst_m=('dst', 'mean'), dst_last=('dst', 'last'), p10_max=('p10', 'max'))
+        g['dst_r'] = g['dst_last'] - g['dst_x']
+        g['lp10'] = np.where(g['p10_max'].notna(), np.log10(g['p10_max'].clip(lower=1e-3)), np.nan)
+        return g.drop(columns=['dst_last', 'p10_max'])
+    except Exception as ye:
+        print('OMNI2 year skip:', yr, ye)
+        return pd.DataFrame()
 def backfill_omni2_daily(hist_df):
     if 'bt_mean' in hist_df.columns and hist_df['bt_mean'].notna().sum() > 3000:
         return hist_df
     try:
         min_yr = max(1995, int(str(hist_df['date'].min())[:4])) if not hist_df.empty else 1995
         max_yr = datetime.now(timezone.utc).year
-        recs = []
-        for yr in range(min_yr, max_yr + 1):
-            url = f'https://spdf.gsfc.nasa.gov/pub/data/omni/low_res_omni/omni2_{yr}.dat'
-            try:
-                req = urllib.request.Request(url, headers={'User-Agent': 'SpaceWeatherResearchPipeline/7.1'})
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    lines = resp.read().decode('latin-1').splitlines()
-            except Exception as ye:
-                print('OMNI2 year skip:', yr, ye)
-                continue
-            by_doy = {}
-            for ln in lines:
-                p = ln.split()
-                if len(p) < 42: continue
-                doy = int(p[1])
-                bt = float(p[8]) if float(p[8]) < 900 else np.nan
-                by = float(p[15]) if abs(float(p[15])) < 900 else np.nan
-                bz = float(p[16]) if abs(float(p[16])) < 900 else np.nan
-                ptemp = float(p[22]) if float(p[22]) < 9999990 else np.nan
-                dens = float(p[23]) if float(p[23]) < 900 else np.nan
-                spd = float(p[24]) if float(p[24]) < 9000 else np.nan
-                ap = float(p[39]) if float(p[39]) < 900 else np.nan
-                dst = float(p[40]) if abs(float(p[40])) < 9000 else np.nan
-                p10 = float(p[50]) if len(p) > 50 and float(p[50]) < 90000 else np.nan
-                by_doy.setdefault(doy, []).append((bt, by, bz, ptemp, dens, spd, ap, dst, p10))
-            for doy, rows in by_doy.items():
-                arr = np.array(rows, dtype=float)
-                d_str = (pd.Timestamp(year=yr, month=1, day=1) + pd.Timedelta(days=doy - 1)).strftime('%Y-%m-%d')
-                bt_m = float(np.nanmean(arr[:, 0])) if np.isfinite(arr[:, 0]).any() else np.nan
-                bt_x = float(np.nanmax(arr[:, 0])) if np.isfinite(arr[:, 0]).any() else np.nan
-                bz_col = arr[:, 2]
-                by_col = arr[:, 1]
-                spd_col = arr[:, 5]
-                valid_bz = np.isfinite(bz_col)
-                bz_sf = float(np.mean(bz_col[valid_bz] <= -5.0)) if valid_bz.any() else np.nan
-                bz_si = float(np.nansum(np.where(bz_col < 0, -bz_col, 0.0))) if valid_bz.any() else np.nan
-                bt_p = np.hypot(np.nan_to_num(by_col), np.nan_to_num(bz_col))
-                clk = np.arctan2(np.nan_to_num(by_col), np.nan_to_num(bz_col))
-                sh = np.abs(np.sin(clk / 2.0))
-                nw = np.where(valid_bz & np.isfinite(spd_col), (np.clip(spd_col, 0, None)**(4/3)) * (bt_p**(2/3)) * (sh**(8/3)), np.nan)
-                ak = np.where(np.isfinite(arr[:, 0]) & np.isfinite(spd_col), np.clip(spd_col, 0, None) * (arr[:, 0]**2) * (sh**4), np.nan)
-                nw_m = float(np.nanmean(nw)) if np.isfinite(nw).any() else np.nan
-                nw_x = float(np.nanmax(nw)) if np.isfinite(nw).any() else np.nan
-                ak_m = float(np.nanmean(ak)) if np.isfinite(ak).any() else np.nan
-                pt_m = float(np.nanmean(arr[:, 3])) if np.isfinite(arr[:, 3]).any() else np.nan
-                p_mag = ((arr[:, 0] * 1e-9) ** 2) / (2.0 * 1.256637e-6)
-                p_th = (arr[:, 4] * 1e6) * 1.380649e-23 * arr[:, 3]
-                beta = np.where((p_mag > 0) & np.isfinite(p_th), p_th / p_mag, np.nan)
-                beta_min = float(np.nanmin(beta)) if np.isfinite(beta).any() else np.nan
-                ap_m = float(np.nanmean(arr[:, 6])) if np.isfinite(arr[:, 6]).any() else np.nan
-                dst_x = float(np.nanmin(arr[:, 7])) if np.isfinite(arr[:, 7]).any() else np.nan
-                dst_m = float(np.nanmean(arr[:, 7])) if np.isfinite(arr[:, 7]).any() else np.nan
-                dst_r = float(arr[np.isfinite(arr[:, 7]), 7][-1] - dst_x) if np.isfinite(arr[:, 7]).any() else np.nan
-                lp10 = float(np.log10(max(np.nanmax(arr[:, 8]), 1e-3))) if np.isfinite(arr[:, 8]).any() else np.nan
-                recs.append((d_str, bt_m, bt_x, bz_sf, bz_si, nw_m, nw_x, ak_m, pt_m, beta_min, ap_m, dst_x, dst_m, dst_r, lp10))
-        cols = ['date', 'bt_m', 'bt_x', 'bz_sf', 'bz_si', 'nw_m', 'nw_x', 'ak_m', 'pt_m', 'beta_min', 'ap_m', 'dst_x', 'dst_m', 'dst_r', 'lp10']
-        omni_df = pd.DataFrame(recs, columns=cols).drop_duplicates('date')
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            parts = [df_y for df_y in ex.map(_fetch_omni_year, range(min_yr, max_yr + 1)) if not df_y.empty]
+        if not parts: return hist_df
+        omni_df = pd.concat(parts, ignore_index=True).drop_duplicates('date')
         out = hist_df.merge(omni_df, on='date', how='left')
         pairs = [('bt_mean', 'bt_m'), ('bt_max', 'bt_x'), ('bz_south_frac', 'bz_sf'), ('bz_south_int', 'bz_si'), ('newell_mean', 'nw_m'), ('newell_max', 'nw_x'), ('akasofu_mean', 'ak_m'), ('proton_temp_mean', 'pt_m'), ('plasma_beta_min', 'beta_min'), ('ap_daily', 'ap_m'), ('dst_min', 'dst_x'), ('dst_mean', 'dst_m'), ('dst_recovery', 'dst_r'), ('log_proton_10mev_max', 'lp10')]
         for tgt, src in pairs:
@@ -278,7 +258,7 @@ def update_dataset():
     hist['date'] = hist['date'].astype(str)
     hist = backfill_omni2_daily(hist)
     realtime = pull_noaa_realtime()
-    _, g1_map = pull_noaa_benchmarks()
+    kp_map, g1_map = pull_noaa_benchmarks()
     realtime['date'] = realtime['date'].astype(str)
     combined = pd.concat([hist, realtime], ignore_index=True).sort_values('date').drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
     for col in ['sunspots', 'solar_flux', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean']:
@@ -322,7 +302,7 @@ def update_dataset():
     combined['storm'] = np.where(combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
     combined = combined.drop(columns=['next_kp_max'])
     combined.to_csv(DATASET_CSV, index=False)
-    return combined
+    return combined, (kp_map, g1_map)
 def compute_ece(y_true, y_prob, n_bins=10):
     bins = np.linspace(0.0, 1.0, n_bins + 1)
     ece = 0.0
@@ -333,8 +313,8 @@ def compute_ece(y_true, y_prob, n_bins=10):
     return float(ece)
 def build_models():
     hgb = HistGradientBoostingClassifier(max_iter=400, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42)
-    et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True), ExtraTreesClassifier(n_estimators=400, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1))
-    lr = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True), RobustScaler(), LogisticRegression(C=0.25, max_iter=1000, random_state=42))
+    et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), ExtraTreesClassifier(n_estimators=400, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1))
+    lr = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), RobustScaler(), LogisticRegression(C=0.25, max_iter=1000, random_state=42))
     cv = TimeSeriesSplit(n_splits=4)
     return CalibratedClassifierCV(hgb, method='sigmoid', cv=cv), CalibratedClassifierCV(et, method='isotonic', cv=cv), lr
 def optimize_blend_weights(y_true, p_list):
@@ -446,7 +426,7 @@ def send_alerts(latest, thr):
         try:
             with urllib.request.urlopen(req, timeout=15) as resp: print('Webhook alert sent, status:', resp.status)
         except Exception as e: print('Webhook alert failed:', e)
-def train_and_forecast(df):
+def train_and_forecast(df, benchmarks=None):
     train_df = df.dropna(subset=CORE_FEATURES + ['storm']).copy()
     X, y = train_df[FEATURE_COLS], train_df['storm'].astype(int)
     tscv = TimeSeriesSplit(n_splits=5)
@@ -477,7 +457,7 @@ def train_and_forecast(df):
     probs = predict_ensemble(full_models, recent_df[FEATURE_COLS], weights=weights)
     now_utc = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     risk_arr = np.where(probs >= 0.50, 'HIGH', np.where(probs >= best_t, 'MODERATE', 'LOW'))
-    noaa_kp_map, noaa_g1_map = pull_noaa_benchmarks()
+    noaa_kp_map, noaa_g1_map = benchmarks if benchmarks is not None else pull_noaa_benchmarks()
     noaa_kp_vals = [noaa_kp_map.get(str(d), np.nan) for d in recent_df['forecast_date'].values]
     noaa_g1_vals = [noaa_g1_map.get(str(d), np.nan) for d in recent_df['forecast_date'].values]
     cand = pd.DataFrame({'forecast_date': recent_df['forecast_date'].values, 'actual_storm': recent_df['storm'].values, 'probability': np.round(probs, 6), 'predicted_storm': (probs >= best_t).astype(int), 'risk_level': risk_arr, 'noaa_swpc_kp_forecast': noaa_kp_vals, 'noaa_swpc_g1_prob': noaa_g1_vals, 'updated_utc': now_utc})
@@ -536,6 +516,6 @@ def sync_kaggle(forecasts_df):
         print('KAGGLE CREATE STDERR:', res2.stderr)
         if res2.returncode != 0: raise RuntimeError(f'Kaggle sync failed: {res.stdout} {res.stderr} | {res2.stdout} {res2.stderr}')
 if __name__ == '__main__':
-    df = update_dataset()
-    forecasts = train_and_forecast(df)
+    df, benchmarks = update_dataset()
+    forecasts = train_and_forecast(df, benchmarks)
     sync_kaggle(forecasts)
