@@ -15,7 +15,7 @@ try:
     import requests
     from requests.adapters import HTTPAdapter
     _SESSION = requests.Session()
-    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.0"})
+    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.1"})
     _ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=12, max_retries=2)
     _SESSION.mount("https://", _ADAPTER)
     _SESSION.mount("http://", _ADAPTER)
@@ -51,7 +51,7 @@ def fetch_first_available(urls):
         try:
             if _SESSION is not None:
                 r = _SESSION.get(url, timeout=25); r.raise_for_status(); print("Fetched:", url); return r.json()
-            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.1"})
             with urllib.request.urlopen(req, timeout=25) as resp: print("Fetched:", url); return json.loads(resp.read().decode("utf-8"))
         except Exception as e: last_err = e
     raise RuntimeError(f"All endpoints failed: {last_err}")
@@ -300,18 +300,18 @@ class DropEmpty(BaseEstimator, TransformerMixin):
         return X[self.cols_] if self.cols_ else X.iloc[:, :1].fillna(0.0)
 
 def fit_fold_models(X_tr, y_tr, X_va, et_jobs=-1):
-    m_hgb = CalibratedClassifierCV(make_pipeline(DropEmpty(), HistGradientBoostingClassifier(max_iter=350, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42)), method="sigmoid", cv=TimeSeriesSplit(n_splits=3))
+    m_hgb = make_pipeline(DropEmpty(), HistGradientBoostingClassifier(max_iter=300, learning_rate=0.02, max_leaf_nodes=10, min_samples_leaf=50, l2_regularization=10.0, max_features=0.6, random_state=42))
     m_hgb.fit(X_tr, y_tr); p_h = m_hgb.predict_proba(X_va)[:, 1]
     imp = SimpleImputer(strategy="median", keep_empty_features=True, add_indicator=True); X_tr_i = imp.fit_transform(X_tr); X_va_i = imp.transform(X_va)
-    m_et = ExtraTreesClassifier(n_estimators=250, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=et_jobs); m_et.fit(X_tr_i, y_tr); p_e = m_et.predict_proba(X_va_i)[:, 1]
-    m_lr = make_pipeline(RobustScaler(quantile_range=(5.0, 95.0)), LogisticRegression(C=0.25, max_iter=1000, random_state=42)); m_lr.fit(X_tr_i, y_tr); p_l = m_lr.predict_proba(X_va_i)[:, 1]
+    m_et = ExtraTreesClassifier(n_estimators=350, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=et_jobs); m_et.fit(X_tr_i, y_tr); p_e = m_et.predict_proba(X_va_i)[:, 1]
+    m_lr = make_pipeline(RobustScaler(quantile_range=(5.0, 95.0)), LogisticRegression(C=0.05, max_iter=1000, random_state=42)); m_lr.fit(X_tr_i, y_tr); p_l = m_lr.predict_proba(X_va_i)[:, 1]
     return (m_hgb, imp, m_et, m_lr), (p_h, p_e, p_l)
 def optimize_blend_weights(y_true, p_list):
     P = np.column_stack(p_list)
     def loss(w):
         w = w / np.sum(w)
         return brier_score_loss(y_true, P @ w)
-    res = minimize(loss, np.array([0.55, 0.30, 0.15]), bounds=[(0.1, 0.85), (0.05, 0.70), (0.05, 0.50)])
+    res = minimize(loss, np.array([0.34, 0.33, 0.33]), bounds=[(0.01, 1.0), (0.01, 1.0), (0.01, 1.0)])
     w = res.x / np.sum(res.x)
     return tuple(float(round(x, 4)) for x in w)
 def predict_ensemble(models, X_df, weights=(0.55, 0.30, 0.15)):
