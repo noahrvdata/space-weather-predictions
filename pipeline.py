@@ -15,7 +15,7 @@ try:
     import requests
     from requests.adapters import HTTPAdapter
     _SESSION = requests.Session()
-    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.1"})
+    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.2"})
     _ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=12, max_retries=2)
     _SESSION.mount("https://", _ADAPTER)
     _SESSION.mount("http://", _ADAPTER)
@@ -51,7 +51,7 @@ def fetch_first_available(urls):
         try:
             if _SESSION is not None:
                 r = _SESSION.get(url, timeout=25); r.raise_for_status(); print("Fetched:", url); return r.json()
-            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.1"})
+            req = urllib.request.Request(url, headers={"User-Agent": "SpaceWeatherResearchPipeline/10.2"})
             with urllib.request.urlopen(req, timeout=25) as resp: print("Fetched:", url); return json.loads(resp.read().decode("utf-8"))
         except Exception as e: last_err = e
     raise RuntimeError(f"All endpoints failed: {last_err}")
@@ -272,8 +272,6 @@ def update_dataset():
     combined['cme_transit_hours'] = 1.5e6 / (combined['wind_max'].clip(lower=200.0) * 3600.0)
     combined['shock_proxy'] = (combined['wind_max'] - combined['wind_mean']).clip(lower=0.0) * combined['density_spike'].fillna(1.0)
     combined['bz_min_2d'] = combined['bz_min'].rolling(2, min_periods=1).min()
-    _ = None
-    _ = None
     combined['alfven_shock_idx'] = combined['wind_change'].clip(lower=0.0) * np.sqrt(combined['density_max'].clip(lower=0.1))
     combined['kp_momentum_3d'] = combined['kp_max'] - combined['kp_avg_7']
     combined['dst_min_2d'] = combined['dst_min'].rolling(2, min_periods=1).min()
@@ -439,13 +437,44 @@ def send_alerts(latest, thr):
         try:
             with urllib.request.urlopen(req, timeout=15) as resp: print('Push/webhook alert sent, status:', resp.status)
         except Exception as e: print('Push/webhook alert failed:', e)
-def _eval_oof_cols(train_df, cols):
-    X, y = train_df[cols], train_df["storm"].astype(int); splits = list(TimeSeriesSplit(n_splits=4).split(X))
-    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as ex: fold_res = list(ex.map(lambda sp: fit_fold_models(X.iloc[sp[0]], y.iloc[sp[0]], X.iloc[sp[1]], et_jobs=1)[1], splits))
-    y_val = np.concatenate([y.iloc[va].values for _, va in splits]); p_h, p_e, p_l = np.concatenate([r[0] for r in fold_res]), np.concatenate([r[1] for r in fold_res]), np.concatenate([r[2] for r in fold_res])
-    weights = optimize_blend_weights(y_val, [p_h, p_e, p_l]); vp = weights[0]*p_h + weights[1]*p_e + weights[2]*p_l
-    brier = float(brier_score_loss(y_val, vp)); bb = float(np.mean((y_val - np.mean(y_val)) ** 2)); bss = float(1.0 - brier / bb) if bb > 0 else 0.0
-    return y_val, vp, weights, brier, bss, float(roc_auc_score(y_val, vp)), float(average_precision_score(y_val, vp)), compute_ece(y_val, vp)
+def _logit_vec(p):
+    pc=np.clip(np.asarray(p,float),1e-6,1-1e-6)
+    return np.log(pc/(1-pc)).reshape(-1,1)
+
+def fit_platt_logit(p, y):
+    ya = np.asarray(y, dtype=int)
+    if len(np.unique(ya))<2: return None
+    return LogisticRegression(C=10.0,max_iter=1000).fit(_logit_vec(p),ya)
+
+def apply_platt_logit(cal, p):
+    if cal is None or float(cal.coef_[0,0])<=0.0: return np.clip(np.asarray(p,float),1e-6,1-1e-6)
+    return cal.predict_proba(_logit_vec(p))[:,1]
+
+def _eval_oof_cols(train_df,cols,return_cal=False):
+    X,y=train_df[cols],train_df["storm"].astype(int)
+    tscv = TimeSeriesSplit(n_splits=4)
+    splits = list(tscv.split(X))
+    wn = min(4, os.cpu_count() or 2)
+    with ThreadPoolExecutor(max_workers=wn) as ex:fold_res=list(ex.map(lambda sp:fit_fold_models(X.iloc[sp[0]],y.iloc[sp[0]],X.iloc[sp[1]],et_jobs=1)[1],splits))
+    fy=[y.iloc[va].values for _,va in splits]
+    fP=[np.column_stack(r) for r in fold_res]
+    y_val = np.concatenate(fy)
+    all_P = np.vstack(fP)
+    pl=[all_P[:,0],all_P[:,1],all_P[:,2]]
+    weights=optimize_blend_weights(y_val,pl)
+    w_arr = np.array(weights)
+    fp_raw = [P @ w_arr for P in fP]
+    vp_raw = np.concatenate(fp_raw)
+    kn = range(len(fp_raw))
+    vp=np.concatenate([apply_platt_logit(fit_platt_logit(np.concatenate([fp_raw[j] for j in kn if j!=i]),np.concatenate([fy[j] for j in kn if j!=i])),fp_raw[i]) for i in kn])
+    cal_full = fit_platt_logit(vp_raw, y_val)
+    brier=float(brier_score_loss(y_val,vp))
+    bb=float(np.mean((y_val-y_val.mean())**2))
+    bss=float(1-brier/bb) if bb>0 else 0.0
+    auc_v = float(roc_auc_score(y_val, vp))
+    ap_v=float(average_precision_score(y_val,vp))
+    out=(y_val,vp,weights,brier,bss,auc_v,ap_v,compute_ece(y_val,vp))
+    return (*out,cal_full) if return_cal else out
 
 def select_gated_features(train_df):
     gate_p = os.path.join(STATS_DIR, "active_features.json"); new_all = {c for g in NEW_GROUPS.values() for c in g}
@@ -472,11 +501,11 @@ def select_gated_features(train_df):
 def train_and_forecast(df, benchmarks=None):
     train_df = df.dropna(subset=CORE_FEATURES + ["storm"]).copy(); active_cols = select_gated_features(train_df)
     X, y = train_df[active_cols], train_df["storm"].astype(int)
-    y_val, val_probs, weights, brier, bss, auc_s, ap_s, ece_s = _eval_oof_cols(train_df, active_cols)
+    y_val, val_probs, weights, brier, bss, auc_s, ap_s, ece_s, cal_full = _eval_oof_cols(train_df, active_cols, return_cal=True)
     prec, rec, thresh = precision_recall_curve(y_val, val_probs); f1_scores = np.where((prec[:-1] + rec[:-1]) > 0, 2 * prec[:-1] * rec[:-1] / (prec[:-1] + rec[:-1]), 0.0)
     best_t = float(np.clip(round(thresh[int(np.argmax(f1_scores))], 3), 0.10, 0.35)) if len(thresh) > 0 else 0.15
     metrics = {"run_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "train_rows": int(len(train_df)), "oof_rows": int(len(y_val)), "feature_count": int(len(active_cols)), "roc_auc": auc_s, "avg_precision": ap_s, "brier_score": brier, "brier_skill_score": bss, "ece": ece_s, "optimal_threshold": best_t, "blend_weights": str(weights)}
-    recent_df = df.tail(30).copy(); _, (fh, fe, fl) = fit_fold_models(X, y, recent_df[active_cols]); probs = weights[0] * fh + weights[1] * fe + weights[2] * fl
+    recent_df = df.tail(30).copy(); _, (fh, fe, fl) = fit_fold_models(X, y, recent_df[active_cols]); probs = apply_platt_logit(cal_full, weights[0] * fh + weights[1] * fe + weights[2] * fl)
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"); risk_arr = np.where(probs >= 0.50, "HIGH", np.where(probs >= best_t, "MODERATE", "LOW"))
     noaa_kp_map, noaa_g1_map = benchmarks if benchmarks is not None else pull_noaa_benchmarks()
     cand = pd.DataFrame({"forecast_date": recent_df["forecast_date"].values, "actual_storm": recent_df["storm"].values, "probability": np.round(probs, 6), "predicted_storm": (probs >= best_t).astype(int), "risk_level": risk_arr, "noaa_swpc_kp_forecast": [noaa_kp_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "noaa_swpc_g1_prob": [noaa_g1_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "updated_utc": now_utc})
@@ -492,7 +521,7 @@ def train_and_forecast(df, benchmarks=None):
     with sqlite3.connect(DB_PATH) as conn: df.to_sql("daily_observations", conn, if_exists="replace", index=False); forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False); metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
     render_charts(df, forecasts_all, metrics, y_val, val_probs); latest = forecasts_all.iloc[-1]
     print("Latest forecast:", latest["forecast_date"], round(float(latest["probability"]), 4), latest["risk_level"], "thr:", best_t, "weights:", weights)
-    print("OOF AUC:", round(auc_s, 4), "PR-AUC:", round(ap_s, 4), "BSS:", round(bss, 4), "ECE:", round(ece_s, 4), "Active features:", len(active_cols))
+    print("OOF AUC:", round(auc_s, 4), "PR-AUC:", round(ap_s, 4), "BSS:", round(bss, 4), "ECE:", round(ece_s, 4), "Platt:", (f"a={cal_full.coef_[0,0]:.3f},b={cal_full.intercept_[0]:+.3f}" if cal_full is not None else "raw"), "Active features:", len(active_cols))
     update_readme(latest, metrics, best_t); send_alerts(latest, best_t); return forecasts_all
 def sync_kaggle(forecasts_df):
     user, key = os.environ.get('KAGGLE_USERNAME', '').strip(), os.environ.get('KAGGLE_KEY', '').strip()
