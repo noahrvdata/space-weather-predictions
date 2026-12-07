@@ -9,3 +9,10 @@
 - **Automated Run:** Daily at **6:00 AM PT (`14:00 UTC`)** via GitHub Actions.
 - **Ensemble & Physics:** Brier-optimized 3-model calibrated ensemble (`HistGradientBoosting` + `ExtraTrees` + `LogisticRegression` via `TimeSeriesSplit`) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, **ICME magnetic cloud diagnostics** (plasma beta, proton temperature depression ratio, sustained southward $B_z$, pressure shocks, Newell & Akasofu coupling), **Kyoto Dst**, **GOES log X-ray, proton & >= 2 MeV electron flux**, **SWPC radio bursts**, **OVATION auroral power**, **27-day coronal hole recurrence**, and **NOAA SWPC G1+ benchmarks**.
 - **Live Kaggle Dataset:** [datanoahrv/space-weather-daily-predictions](https://www.kaggle.com/datasets/datanoahrv/space-weather-daily-predictions)
+
+<!-- LIVE_FORECAST_START -->
+### Latest Operational Forecast (`2026-12-08`)
+- **Storm Probability (`Kp >= 5.0`):** `7.99%` (**LOW** | Alert Threshold: `16.7%`)
+- **Expanding-Window Validation:** ROC-AUC `0.754` | PR-AUC `0.325` | Brier Skill `+0.133` | ECE `0.016`
+- **Last Updated (UTC):** `2026-12-07T18:11:59Z`
+<!-- LIVE_FORECAST_END -->

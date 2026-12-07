@@ -41,7 +41,6 @@ def fetch_first_available(urls):
                 print('Fetched:', url)
                 return json.loads(resp.read().decode('utf-8'))
         except Exception as e:
-            pass
             last_err = e
     raise RuntimeError(f'All endpoints failed: {last_err}')
 def to_swpc_df(raw, rename_map=None):
@@ -261,7 +260,8 @@ def pull_noaa_benchmarks():
         scales = fetch_first_available(['https://services.swpc.noaa.gov/products/noaa-scales.json'])
         for _, entry in scales.items():
             if isinstance(entry, dict) and 'DateStamp' in entry and 'G' in entry:
-                ds = str(entry['DateStamp']).strip()[:10]
+                ds_dt = pd.to_datetime(str(entry['DateStamp']).strip(), errors='coerce')
+                ds = ds_dt.strftime('%Y-%m-%d') if pd.notna(ds_dt) else str(entry['DateStamp']).strip()[:10]
                 g_block = entry['G']
                 p_minor = pd.to_numeric(g_block.get('MinorProb', np.nan), errors='coerce')
                 p_major = pd.to_numeric(g_block.get('MajorProb', np.nan), errors='coerce')
@@ -335,7 +335,7 @@ def build_models():
     et = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), ExtraTreesClassifier(n_estimators=400, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1))
     lr = make_pipeline(SimpleImputer(strategy='median', keep_empty_features=True, add_indicator=True), RobustScaler(), LogisticRegression(C=0.25, max_iter=1000, random_state=42))
     cv = TimeSeriesSplit(n_splits=4)
-    return CalibratedClassifierCV(hgb, method='sigmoid', cv=cv), CalibratedClassifierCV(et, method='isotonic', cv=cv), lr
+    return CalibratedClassifierCV(hgb, method='sigmoid', cv=cv), CalibratedClassifierCV(et, method='sigmoid', cv=cv), lr
 def optimize_blend_weights(y_true, p_list):
     P = np.column_stack(p_list)
     def loss(w):
@@ -429,6 +429,20 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     plt.savefig(DIAG_PNG, dpi=160, bbox_inches='tight', pad_inches=0.25, facecolor=fig2.get_facecolor())
     plt.close(fig2)
     print('Saved operational and diagnostic charts:', CHART_PNG, DIAG_PNG)
+
+def update_readme(latest, metrics, thr):
+    rd_path = os.path.join(BASE_DIR, 'README.md')
+    if not os.path.exists(rd_path): return
+    txt = open(rd_path, 'r', encoding='utf-8').read()
+    f_date, prob, risk = str(latest['forecast_date']), float(latest['probability']), str(latest['risk_level'])
+    upd = str(latest.get('updated_utc', datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')))
+    block = f'<!-- LIVE_FORECAST_START -->\n### Latest Operational Forecast (`{f_date}`)\n- **Storm Probability (`Kp >= 5.0`):** `{prob:.2%}` (**{risk}** | Alert Threshold: `{thr:.1%}`)\n- **Expanding-Window Validation:** ROC-AUC `{metrics["roc_auc"]:.3f}` | PR-AUC `{metrics["avg_precision"]:.3f}` | Brier Skill `{metrics["brier_skill_score"]:+.3f}` | ECE `{metrics["ece"]:.3f}`\n- **Last Updated (UTC):** `{upd}`\n<!-- LIVE_FORECAST_END -->'
+    if '<!-- LIVE_FORECAST_START -->' in txt and '<!-- LIVE_FORECAST_END -->' in txt:
+        txt = re.sub(r'<!-- LIVE_FORECAST_START -->.*?<!-- LIVE_FORECAST_END -->', block, txt, flags=re.S)
+    else:
+        txt = txt.rstrip() + '\n\n' + block + '\n'
+    open(rd_path, 'w', encoding='utf-8').write(txt)
+
 def send_alerts(latest, thr):
     risk, f_date, prob = str(latest['risk_level']), str(latest['forecast_date']), float(latest['probability'])
     noaa_g1 = latest.get('noaa_swpc_g1_prob', np.nan)
@@ -516,6 +530,7 @@ def train_and_forecast(df, benchmarks=None):
     latest = forecasts_all.iloc[-1]
     print('Latest forecast:', latest['forecast_date'], round(float(latest['probability']), 4), latest['risk_level'], 'thr:', best_t, 'weights:', weights)
     print('OOF AUC:', round(metrics['roc_auc'], 4), 'PR-AUC:', round(metrics['avg_precision'], 4), 'BSS:', round(metrics['brier_skill_score'], 4), 'ECE:', round(metrics['ece'], 4))
+    update_readme(latest, metrics, best_t)
     send_alerts(latest, best_t)
     return forecasts_all
 def sync_kaggle(forecasts_df):
