@@ -83,7 +83,7 @@ def _fetch_omni_year(yr):
         print('OMNI2 year skip:', yr, ye)
         return pd.DataFrame()
 def backfill_omni2_daily(hist_df):
-    if 'bt_mean' in hist_df.columns and hist_df['bt_mean'].notna().sum() > 3000:
+    if 'clock_sin2_mean' in hist_df.columns and hist_df['clock_sin2_mean'].notna().sum() > 3000:
         return hist_df
     try:
         min_yr = max(1995, int(str(hist_df['date'].min())[:4])) if not hist_df.empty else 1995
@@ -156,7 +156,7 @@ def pull_noaa_realtime():
     sw['akasofu'] = np.where(valid_mag & sw['speed'].notna(), sw['speed'].clip(lower=0) * (sw['bt'].fillna(0.0)**2) * (sin_half**4), np.nan)
     sw['bz_south_dt'] = sw['bz_south'] * sw['dt_min']
     sw['fast_wind_dt'] = np.where(sw['speed'] >= 500.0, sw['dt_min'], 0.0)
-    daily_sw = sw.groupby('date').agg(wind_mean=('speed', 'mean'), wind_max=('speed', 'max'), bz_mean=('bz_gsm', 'mean'), bz_min=('bz_gsm', 'min'), bz_south_frac=('bz_strong_s', 'mean'), bz_south_int=('bz_south_dt', 'sum'), bz_south_streak_mins=('south_streak', 'max'), bt_mean=('bt', 'mean'), bt_max=('bt', 'max'), density_mean=('density', 'mean'), density_max=('density', 'max'), pressure_max=('pressure', 'max'), dp_dt_max=('dp_dt', 'max'), proton_temp_mean=('temperature', 'mean'), plasma_beta_min=('plasma_beta', 'min'), electric_max=('electric', 'max'), coupling_mean=('coupling', 'mean'), newell_mean=('newell', 'mean'), newell_max=('newell', 'max'), akasofu_mean=('akasofu', 'mean'), fast_wind_hours=('fast_wind_dt', 'sum')).reset_index()
+    daily_sw = sw.groupby('date').agg(wind_mean=('speed', 'mean'), wind_max=('speed', 'max'), bz_mean=('bz_gsm', 'mean'), bz_min=('bz_gsm', 'min'), bz_south_frac=('bz_strong_s', 'mean'), bz_south_int=('bz_south_dt', 'sum'), bz_south_streak_mins=('south_streak', 'max'), bt_mean=('bt', 'mean'), bt_max=('bt', 'max'), density_mean=('density', 'mean'), density_max=('density', 'max'), pressure_max=('pressure', 'max'), dp_dt_max=('dp_dt', 'max'), proton_temp_mean=('temperature', 'mean'), plasma_beta_min=('plasma_beta', 'min'), electric_max=('electric', 'max'), coupling_mean=('coupling', 'mean'), newell_mean=('newell', 'mean'), newell_max=('newell', 'max'), akasofu_mean=('akasofu', 'mean'), fast_wind_hours=('fast_wind_dt', 'sum'), clock_sin2_mean=('clock_s2', 'mean')).reset_index()
     daily_sw['fast_wind_hours'] = daily_sw['fast_wind_hours'] / 60.0
     daily_sw['bz_south_int'] = daily_sw['bz_south_int'] / 60.0
     flux_df = pd.DataFrame(fetch_first_available([b_sw + '/json/f107_cm_flux.json']))
