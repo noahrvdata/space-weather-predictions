@@ -120,145 +120,58 @@ def backfill_omni2_daily(hist_df):
         print('OMNI2 daily backfill skip:', e)
         return hist_df
 def pull_noaa_realtime():
-    b_sw = 'https://services.swpc.noaa.gov'
-    kp_df = to_swpc_df(fetch_first_available([b_sw + '/products/noaa-planetary-k-index.json']))
-    kp_df['ts'] = pd.to_datetime(kp_df['time_tag'], utc=True)
-    kp_df['date'] = kp_df['ts'].dt.strftime('%Y-%m-%d')
-    kp_df['Kp'] = pd.to_numeric(kp_df['Kp' if 'Kp' in kp_df.columns else 'kp'], errors='coerce')
-    kp_df['ap_est'] = kp_df['Kp'].round().clip(0, 9).map(KP_TO_AP)
-    daily_kp = kp_df.groupby('date').agg(kp_max=('Kp', 'max'), kp_mean=('Kp', 'mean'), kp_std=('Kp', 'std'), ap_daily=('ap_est', 'mean')).reset_index()
-    last_3h = kp_df.sort_values('ts').groupby('date')['Kp'].last().reset_index().rename(columns={'Kp': 'kp_last_3h_mean'})
-    daily_kp = daily_kp.merge(last_3h, on='date', how='left')
-    try:
-        kp1m = pd.DataFrame(fetch_first_available([b_sw + '/json/planetary_k_index_1m.json']))
-        kp1m['date'] = pd.to_datetime(kp1m['time_tag'], utc=True).dt.strftime('%Y-%m-%d')
-        kp1m['est_kp'] = pd.to_numeric(kp1m['estimated_kp' if 'estimated_kp' in kp1m.columns else 'kp'], errors='coerce')
-        daily_kp = daily_kp.merge(kp1m.groupby('date').agg(kp_1m_max=('est_kp', 'max')).reset_index(), on='date', how='left')
-    except Exception as e: print('1m Kp skip:', e)
-    plasma_df = to_swpc_df(fetch_first_available([b_sw + '/json/rtsw/rtsw_wind_1m.json', b_sw + '/products/solar-wind/plasma-7-day.json', b_sw + '/products/solar-wind/plasma-3-day.json', b_sw + '/products/solar-wind/plasma-2-hour.json']), {'proton_density': 'density', 'proton_speed': 'speed', 'proton_temperature': 'temperature'})
-    plasma_df['time_tag'] = pd.to_datetime(plasma_df['time_tag'], utc=True)
-    plasma_df['date'] = plasma_df['time_tag'].dt.strftime('%Y-%m-%d')
-    for col in ['density', 'speed', 'temperature']: plasma_df[col] = pd.to_numeric(plasma_df[col], errors='coerce') if col in plasma_df.columns else np.nan
-    plasma_df.loc[(plasma_df['speed'] < 180) | (plasma_df['speed'] > 2500), 'speed'] = np.nan
-    plasma_df.loc[(plasma_df['density'] <= 0) | (plasma_df['density'] > 250), 'density'] = np.nan
-    plasma_df.loc[(plasma_df['temperature'] <= 0) | (plasma_df['temperature'] > 1e7), 'temperature'] = np.nan
-    mag_df = to_swpc_df(fetch_first_available([b_sw + '/json/rtsw/rtsw_mag_1m.json', b_sw + '/products/solar-wind/mag-7-day.json', b_sw + '/products/solar-wind/mag-3-day.json', b_sw + '/products/solar-wind/mag-2-hour.json']))
-    mag_df['time_tag'] = pd.to_datetime(mag_df['time_tag'], utc=True)
-    mag_df['date'] = mag_df['time_tag'].dt.strftime('%Y-%m-%d')
-    for col in ['bx_gsm', 'by_gsm', 'bz_gsm', 'bt']: mag_df[col] = pd.to_numeric(mag_df[col], errors='coerce') if col in mag_df.columns else np.nan
-    mag_df.loc[mag_df['bz_gsm'].abs() > 120, 'bz_gsm'] = np.nan
-    mag_df['bt'] = mag_df['bt'].fillna(np.sqrt(mag_df['bx_gsm']**2 + mag_df['by_gsm']**2 + mag_df['bz_gsm']**2))
-    sw = pd.merge_asof(plasma_df.sort_values('time_tag'), mag_df[['time_tag', 'by_gsm', 'bz_gsm', 'bt']].sort_values('time_tag'), on='time_tag', direction='nearest', tolerance=pd.Timedelta('5min')).sort_values('time_tag')
-    valid_mag = sw['bz_gsm'].notna()
-    sw['dt_min'] = sw['time_tag'].diff().dt.total_seconds().div(60.0).clip(lower=0.0, upper=15.0).fillna(1.0)
-    sw['pressure'] = 1.6726e-6 * sw['density'] * (sw['speed'] ** 2)
-    sw['dp_dt'] = sw['pressure'].diff().fillna(0.0) / sw['dt_min'].replace(0.0, 1.0)
-    b_tesla = sw['bt'] * 1e-9
-    p_mag = (b_tesla ** 2) / (2.0 * 1.256637e-6)
-    p_th = (sw['density'] * 1e6) * 1.380649e-23 * sw['temperature']
-    sw['plasma_beta'] = np.where((p_mag > 0) & p_th.notna(), p_th / p_mag, np.nan)
-    sw['bz_south'] = np.where(sw['bz_gsm'] < 0, -sw['bz_gsm'], 0.0)
-    sw['bz_strong_s'] = np.where(valid_mag, (sw['bz_gsm'] <= -5.0).astype(float), np.nan)
-    is_south = (sw['bz_gsm'] <= -3.0).fillna(False)
-    grp_id = (~is_south).cumsum()
-    sw['south_streak'] = np.where(is_south, sw.groupby(grp_id)['dt_min'].cumsum(), 0.0)
-    sw['electric'] = sw['speed'] * sw['bz_south'] * 1e-3
-    sw['coupling'] = sw['speed'] * (sw['bz_south'] ** 2)
-    bt_perp = np.hypot(sw['by_gsm'].fillna(0.0), sw['bz_gsm'].fillna(0.0))
-    clock = np.arctan2(sw['by_gsm'].fillna(0.0), sw['bz_gsm'].fillna(0.0))
-    sin_half = np.abs(np.sin(clock / 2.0))
-    sw['clock_s2'] = np.where(valid_mag, sin_half ** 2, np.nan)
-    sw['newell'] = np.where(valid_mag & sw['speed'].notna(), (sw['speed'].clip(lower=0)**(4/3)) * (bt_perp**(2/3)) * (sin_half**(8/3)), np.nan)
-    sw['akasofu'] = np.where(valid_mag & sw['speed'].notna(), sw['speed'].clip(lower=0) * (sw['bt'].fillna(0.0)**2) * (sin_half**4), np.nan)
-    sw['bz_south_dt'] = sw['bz_south'] * sw['dt_min']
-    sw['fast_wind_dt'] = np.where(sw['speed'] >= 500.0, sw['dt_min'], 0.0)
-    daily_sw = sw.groupby('date').agg(wind_mean=('speed', 'mean'), wind_max=('speed', 'max'), bz_mean=('bz_gsm', 'mean'), bz_min=('bz_gsm', 'min'), bz_south_frac=('bz_strong_s', 'mean'), bz_south_int=('bz_south_dt', 'sum'), bz_south_streak_mins=('south_streak', 'max'), bt_mean=('bt', 'mean'), bt_max=('bt', 'max'), density_mean=('density', 'mean'), density_max=('density', 'max'), pressure_max=('pressure', 'max'), dp_dt_max=('dp_dt', 'max'), proton_temp_mean=('temperature', 'mean'), plasma_beta_min=('plasma_beta', 'min'), electric_max=('electric', 'max'), coupling_mean=('coupling', 'mean'), newell_mean=('newell', 'mean'), newell_max=('newell', 'max'), akasofu_mean=('akasofu', 'mean'), fast_wind_hours=('fast_wind_dt', 'sum'), clock_sin2_mean=('clock_s2', 'mean')).reset_index()
-    daily_sw['fast_wind_hours'] = daily_sw['fast_wind_hours'] / 60.0
-    daily_sw['bz_south_int'] = daily_sw['bz_south_int'] / 60.0
-    flux_df = pd.DataFrame(fetch_first_available([b_sw + '/json/f107_cm_flux.json']))
-    flux_df['date'] = pd.to_datetime(flux_df['time_tag']).dt.strftime('%Y-%m-%d')
-    flux_df['flux'] = pd.to_numeric(flux_df['flux'], errors='coerce')
-    daily_flux = flux_df.groupby('date').agg(solar_flux=('flux', 'mean')).reset_index()
-    merged = daily_kp.merge(daily_sw, on='date', how='left').merge(daily_flux, on='date', how='left')
-    merged['sunspots'] = np.nan
-    try:
-        reg_df = pd.DataFrame(fetch_first_available([b_sw + '/json/solar_regions.json']))
-        if 'observed_date' in reg_df.columns and 'num_spots' in reg_df.columns:
-            reg_df['date'] = pd.to_datetime(reg_df['observed_date']).dt.strftime('%Y-%m-%d')
-            reg_df['num_spots'] = pd.to_numeric(reg_df['num_spots'], errors='coerce').fillna(0.0)
-            merged['sunspots'] = merged['date'].map(reg_df.groupby('date')['num_spots'].sum().to_dict())
-    except Exception as e: print('Daily solar regions fallback:', e)
-    if merged['sunspots'].isna().any():
-        try:
-            ssn_df = pd.DataFrame(fetch_first_available([b_sw + '/json/solar-cycle/observed-solar-cycle-indices.json']))
-            ssn_df['ym'] = ssn_df['time-tag'].astype(str).str.slice(0, 7)
-            ssn_df['ssn'] = pd.to_numeric(ssn_df['ssn'], errors='coerce')
-            merged['sunspots'] = merged['sunspots'].fillna(merged['date'].str.slice(0, 7).map(ssn_df.dropna(subset=['ssn']).set_index('ym')['ssn'].to_dict()))
-        except Exception as e: print('Monthly SSN fallback:', e)
-    try:
-        dst_df = to_swpc_df(fetch_first_available([b_sw + '/products/kyoto-dst.json']))
-        dst_df['ts'] = pd.to_datetime(dst_df['time_tag'], utc=True)
-        dst_df['date'] = dst_df['ts'].dt.strftime('%Y-%m-%d')
-        dst_df['dst'] = pd.to_numeric(dst_df['dst'], errors='coerce')
-        daily_dst = dst_df.sort_values('ts').groupby('date').agg(dst_min=('dst', 'min'), dst_mean=('dst', 'mean'), dst_last=('dst', 'last')).reset_index()
-        daily_dst['dst_recovery'] = daily_dst['dst_last'] - daily_dst['dst_min']
-        merged = merged.merge(daily_dst[['date', 'dst_min', 'dst_mean', 'dst_recovery']], on='date', how='left')
-    except Exception as e: print('Kyoto Dst fallback:', e)
-    try:
-        xr_df = pd.DataFrame(fetch_first_available([b_sw + '/json/goes/primary/xrays-7-day.json']))
-        if 'energy' in xr_df.columns: xr_df = xr_df[xr_df['energy'].astype(str).str.contains('0.1-0.8')]
-        xr_df['ts'] = pd.to_datetime(xr_df['time_tag'], utc=True)
-        xr_df['date'] = xr_df['ts'].dt.strftime('%Y-%m-%d')
-        xr_df = xr_df.sort_values('ts')
-        xr_df['dt_m'] = xr_df['ts'].diff().dt.total_seconds().div(60.0).clip(lower=0.0, upper=10.0).fillna(1.0)
-        xr_df['flux'] = pd.to_numeric(xr_df['flux'], errors='coerce').clip(lower=1e-9)
-        xr_df['m_mins'] = np.where(xr_df['flux'] >= 1e-5, xr_df['dt_m'], 0.0)
-        daily_xr = xr_df.groupby('date').agg(xray_max=('flux', 'max'), xray_mean=('flux', 'mean'), flare_m_plus_mins=('m_mins', 'sum')).reset_index()
-        daily_xr['log_xray_max'] = np.log10(daily_xr['xray_max'])
-        daily_xr['log_xray_mean'] = np.log10(daily_xr['xray_mean'])
-        merged = merged.merge(daily_xr[['date', 'log_xray_max', 'log_xray_mean', 'flare_m_plus_mins']], on='date', how='left')
-    except Exception as e: print('GOES X-ray fallback:', e)
-    try:
-        ev_df = pd.DataFrame(fetch_first_available([b_sw + '/json/edited_events.json']))
-        if not ev_df.empty and 'begin_datetime' in ev_df.columns:
-            ev_df['date'] = pd.to_datetime(ev_df['begin_datetime'], utc=True, errors='coerce').dt.strftime('%Y-%m-%d')
-            ev_df['is_rb'] = ev_df.get('type', pd.Series('', index=ev_df.index)).astype(str).str.contains('RSP|II|IV', case=False, regex=True).astype(float)
-            merged = merged.merge(ev_df.groupby('date').agg(radio_burst_count=('is_rb', 'sum')).reset_index(), on='date', how='left')
-    except Exception as e: print('SWPC Events fallback:', e)
-    try:
-        pr_df = pd.DataFrame(fetch_first_available([b_sw + '/json/goes/primary/integral-protons-7-day.json']))
-        if 'energy' in pr_df.columns: pr_df = pr_df[pr_df['energy'].astype(str).str.contains(r'10\s*MeV', regex=True)]
-        pr_df['date'] = pd.to_datetime(pr_df['time_tag'], utc=True).dt.strftime('%Y-%m-%d')
-        pr_df['flux'] = pd.to_numeric(pr_df['flux'], errors='coerce').clip(lower=1e-3)
-        daily_pr = pr_df.groupby('date').agg(p_max=('flux', 'max')).reset_index()
-        daily_pr['log_proton_10mev_max'] = np.log10(daily_pr['p_max'])
-        merged = merged.merge(daily_pr[['date', 'log_proton_10mev_max']], on='date', how='left')
-    except Exception as e: print('GOES Proton fallback:', e)
-    try:
-        el_df = pd.DataFrame(fetch_first_available([b_sw + '/json/goes/primary/integral-electrons-7-day.json']))
-        if 'energy' in el_df.columns: el_df = el_df[el_df['energy'].astype(str).str.contains(r'2\s*MeV', regex=True)]
-        el_df['date'] = pd.to_datetime(el_df['time_tag'], utc=True).dt.strftime('%Y-%m-%d')
-        el_df['flux'] = pd.to_numeric(el_df['flux'], errors='coerce').clip(lower=1e-2)
-        daily_el = el_df.groupby('date').agg(e_max=('flux', 'max')).reset_index()
-        daily_el['log_electron_2mev_max'] = np.log10(daily_el['e_max'])
-        merged = merged.merge(daily_el[['date', 'log_electron_2mev_max']], on='date', how='left')
-    except Exception as e: print('GOES Electron fallback:', e)
-    try:
-        ov_raw = fetch_first_available([b_sw + '/json/ovation_aurora_latest.json'])
-        obs_t = str(ov_raw.get('Observation Time', ''))[:10]
-        coords = ov_raw.get('coordinates', [])
-        if obs_t and coords:
-            hemi_gw = float(np.sum([c[2] for c in coords if len(c) >= 3])) * 0.0025
-            merged.loc[merged['date'] == obs_t, 'aurora_hemi_power_gw'] = round(hemi_gw, 2)
-    except Exception as e: print('OVATION aurora skip:', e)
-    try:
-        fp = pd.DataFrame(fetch_first_available([b_sw + '/json/solar_probabilities.json']))
-        if not fp.empty and 'date' in fp.columns:
-            fp['date'] = pd.to_datetime(fp['date']).dt.strftime('%Y-%m-%d')
-            fp['flare_m_prob'] = pd.to_numeric(fp.get('m_class_1_day', np.nan), errors='coerce') / 100.0
-            fp['flare_x_prob'] = pd.to_numeric(fp.get('x_class_1_day', np.nan), errors='coerce') / 100.0
-            merged = merged.merge(fp[['date', 'flare_m_prob', 'flare_x_prob']].drop_duplicates('date'), on='date', how='left')
-    except Exception as e: print('Solar probabilities skip:', e)
+    b = "https://services.swpc.noaa.gov"
+    req_urls = {"kp": [b+"/products/noaa-planetary-k-index.json"], "plasma": [b+"/json/rtsw/rtsw_wind_1m.json", b+"/products/solar-wind/plasma-7-day.json", b+"/products/solar-wind/plasma-3-day.json", b+"/products/solar-wind/plasma-2-hour.json"], "mag": [b+"/json/rtsw/rtsw_mag_1m.json", b+"/products/solar-wind/mag-7-day.json", b+"/products/solar-wind/mag-3-day.json", b+"/products/solar-wind/mag-2-hour.json"], "flux": [b+"/json/f107_cm_flux.json"]}
+    opt_urls = {"kp1m": ([b+"/json/planetary_k_index_1m.json"], "1m Kp"), "reg": ([b+"/json/solar_regions.json"], "Daily solar regions"), "ssn": ([b+"/json/solar-cycle/observed-solar-cycle-indices.json"], "Monthly SSN"), "dst": ([b+"/products/kyoto-dst.json"], "Kyoto Dst"), "xr": ([b+"/json/goes/primary/xrays-7-day.json"], "GOES X-ray"), "ev": ([b+"/json/edited_events.json"], "SWPC Events"), "pr": ([b+"/json/goes/primary/integral-protons-7-day.json"], "GOES Proton"), "el": ([b+"/json/goes/primary/integral-electrons-7-day.json"], "GOES Electron"), "ov": ([b+"/json/ovation_aurora_latest.json"], "OVATION aurora"), "fp": ([b+"/json/solar_probabilities.json"], "Solar probabilities")}
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        futs = {k: ex.submit(fetch_first_available, u) for k, u in req_urls.items()}
+        futs.update({k: ex.submit(fetch_optional, u, lbl) for k, (u, lbl) in opt_urls.items()})
+        res = {k: f.result() for k, f in futs.items()}
+    kp_df = to_swpc_df(res["kp"])
+    kp_df["ts"] = pd.to_datetime(kp_df["time_tag"], utc=True); kp_df["date"] = kp_df["ts"].dt.strftime("%Y-%m-%d"); kp_df["Kp"] = pd.to_numeric(kp_df["Kp" if "Kp" in kp_df.columns else "kp"], errors="coerce"); kp_df["ap_est"] = kp_df["Kp"].round().clip(0, 9).map(KP_TO_AP)
+    daily_kp = kp_df.groupby("date").agg(kp_max=("Kp", "max"), kp_mean=("Kp", "mean"), kp_std=("Kp", "std"), ap_daily=("ap_est", "mean")).reset_index().merge(kp_df.sort_values("ts").groupby("date")["Kp"].last().reset_index().rename(columns={"Kp": "kp_last_3h_mean"}), on="date", how="left")
+    if res["kp1m"]:
+        kp1m = pd.DataFrame(res["kp1m"]); kp1m["date"] = pd.to_datetime(kp1m["time_tag"], utc=True).dt.strftime("%Y-%m-%d"); kp1m["est_kp"] = pd.to_numeric(kp1m["estimated_kp" if "estimated_kp" in kp1m.columns else "kp"], errors="coerce"); daily_kp = daily_kp.merge(kp1m.groupby("date").agg(kp_1m_max=("est_kp", "max")).reset_index(), on="date", how="left")
+    plasma_df = to_swpc_df(res["plasma"], {"proton_density": "density", "proton_speed": "speed", "proton_temperature": "temperature"})
+    plasma_df["time_tag"] = pd.to_datetime(plasma_df["time_tag"], utc=True); plasma_df["date"] = plasma_df["time_tag"].dt.strftime("%Y-%m-%d")
+    for col in ["density", "speed", "temperature"]: plasma_df[col] = pd.to_numeric(plasma_df[col], errors="coerce") if col in plasma_df.columns else np.nan
+    plasma_df.loc[(plasma_df["speed"] < 180) | (plasma_df["speed"] > 2500), "speed"] = np.nan; plasma_df.loc[(plasma_df["density"] <= 0) | (plasma_df["density"] > 250), "density"] = np.nan; plasma_df.loc[(plasma_df["temperature"] <= 0) | (plasma_df["temperature"] > 1e7), "temperature"] = np.nan
+    mag_df = to_swpc_df(res["mag"])
+    mag_df["time_tag"] = pd.to_datetime(mag_df["time_tag"], utc=True); mag_df["date"] = mag_df["time_tag"].dt.strftime("%Y-%m-%d")
+    for col in ["bx_gsm", "by_gsm", "bz_gsm", "bt"]: mag_df[col] = pd.to_numeric(mag_df[col], errors="coerce") if col in mag_df.columns else np.nan
+    mag_df.loc[mag_df["bz_gsm"].abs() > 120, "bz_gsm"] = np.nan; mag_df["bt"] = mag_df["bt"].fillna(np.sqrt(mag_df["bx_gsm"]**2 + mag_df["by_gsm"]**2 + mag_df["bz_gsm"]**2))
+    sw = pd.merge_asof(plasma_df.sort_values("time_tag"), mag_df[["time_tag", "by_gsm", "bz_gsm", "bt"]].sort_values("time_tag"), on="time_tag", direction="nearest", tolerance=pd.Timedelta("5min")).sort_values("time_tag")
+    valid_mag = sw["bz_gsm"].notna(); sw["dt_min"] = sw["time_tag"].diff().dt.total_seconds().div(60.0).clip(lower=0.0, upper=15.0).fillna(1.0); sw["pressure"] = 1.6726e-6 * sw["density"] * (sw["speed"] ** 2); sw["dp_dt"] = sw["pressure"].diff().fillna(0.0) / sw["dt_min"].replace(0.0, 1.0)
+    p_mag = ((sw["bt"] * 1e-9) ** 2) / (2.0 * 1.256637e-6); p_th = (sw["density"] * 1e6) * 1.380649e-23 * sw["temperature"]; sw["plasma_beta"] = np.where((p_mag > 0) & p_th.notna(), p_th / p_mag, np.nan)
+    sw["bz_south"] = np.where(sw["bz_gsm"] < 0, -sw["bz_gsm"], 0.0); sw["bz_strong_s"] = np.where(valid_mag, (sw["bz_gsm"] <= -5.0).astype(float), np.nan)
+    is_s = (sw["bz_gsm"] <= -3.0).fillna(False).to_numpy(); cs = np.cumsum(np.where(is_s, sw["dt_min"].to_numpy(), 0.0)); sw["south_streak"] = np.where(is_s, cs - np.maximum.accumulate(np.where(is_s, 0.0, cs)), 0.0)
+    sw["electric"] = sw["speed"] * sw["bz_south"] * 1e-3; sw["coupling"] = sw["speed"] * (sw["bz_south"] ** 2); bt_perp = np.hypot(sw["by_gsm"].fillna(0.0), sw["bz_gsm"].fillna(0.0)); sin_h = np.abs(np.sin(np.arctan2(sw["by_gsm"].fillna(0.0), sw["bz_gsm"].fillna(0.0)) / 2.0)); sw["clock_s2"] = np.where(valid_mag, sin_h ** 2, np.nan)
+    sw["newell"] = np.where(valid_mag & sw["speed"].notna(), (sw["speed"].clip(lower=0)**(4/3)) * (bt_perp**(2/3)) * (sin_h**(8/3)), np.nan); sw["akasofu"] = np.where(valid_mag & sw["speed"].notna(), sw["speed"].clip(lower=0) * (sw["bt"].fillna(0.0)**2) * (sin_h**4), np.nan); sw["bz_south_dt"] = sw["bz_south"] * sw["dt_min"]; sw["fast_wind_dt"] = np.where(sw["speed"] >= 500.0, sw["dt_min"], 0.0)
+    daily_sw = sw.groupby("date").agg(wind_mean=("speed", "mean"), wind_max=("speed", "max"), bz_mean=("bz_gsm", "mean"), bz_min=("bz_gsm", "min"), bz_south_frac=("bz_strong_s", "mean"), bz_south_int=("bz_south_dt", "sum"), bz_south_streak_mins=("south_streak", "max"), bt_mean=("bt", "mean"), bt_max=("bt", "max"), density_mean=("density", "mean"), density_max=("density", "max"), pressure_max=("pressure", "max"), dp_dt_max=("dp_dt", "max"), proton_temp_mean=("temperature", "mean"), plasma_beta_min=("plasma_beta", "min"), electric_max=("electric", "max"), coupling_mean=("coupling", "mean"), newell_mean=("newell", "mean"), newell_max=("newell", "max"), akasofu_mean=("akasofu", "mean"), fast_wind_hours=("fast_wind_dt", "sum"), clock_sin2_mean=("clock_s2", "mean")).reset_index()
+    daily_sw["fast_wind_hours"] /= 60.0; daily_sw["bz_south_int"] /= 60.0
+    flux_df = pd.DataFrame(res["flux"]); flux_df["date"] = pd.to_datetime(flux_df["time_tag"]).dt.strftime("%Y-%m-%d"); flux_df["flux"] = pd.to_numeric(flux_df["flux"], errors="coerce"); merged = daily_kp.merge(daily_sw, on="date", how="left").merge(flux_df.groupby("date").agg(solar_flux=("flux", "mean")).reset_index(), on="date", how="left"); merged["sunspots"] = np.nan
+    if res["reg"]:
+        reg_df = pd.DataFrame(res["reg"])
+        if "observed_date" in reg_df.columns and "num_spots" in reg_df.columns: reg_df["date"] = pd.to_datetime(reg_df["observed_date"]).dt.strftime("%Y-%m-%d"); reg_df["num_spots"] = pd.to_numeric(reg_df["num_spots"], errors="coerce").fillna(0.0); merged["sunspots"] = merged["date"].map(reg_df.groupby("date")["num_spots"].sum().to_dict())
+    if merged["sunspots"].isna().any() and res["ssn"]:
+        ssn_df = pd.DataFrame(res["ssn"]); ssn_df["ym"] = ssn_df["time-tag"].astype(str).str.slice(0, 7); ssn_df["ssn"] = pd.to_numeric(ssn_df["ssn"], errors="coerce"); merged["sunspots"] = merged["sunspots"].fillna(merged["date"].str.slice(0, 7).map(ssn_df.dropna(subset=["ssn"]).set_index("ym")["ssn"].to_dict()))
+    if res["dst"]:
+        dst_df = to_swpc_df(res["dst"]); dst_df["ts"] = pd.to_datetime(dst_df["time_tag"], utc=True); dst_df["date"] = dst_df["ts"].dt.strftime("%Y-%m-%d"); dst_df["dst"] = pd.to_numeric(dst_df["dst"], errors="coerce"); d_dst = dst_df.sort_values("ts").groupby("date").agg(dst_min=("dst", "min"), dst_mean=("dst", "mean"), dst_last=("dst", "last")).reset_index(); d_dst["dst_recovery"] = d_dst["dst_last"] - d_dst["dst_min"]; merged = merged.merge(d_dst[["date", "dst_min", "dst_mean", "dst_recovery"]], on="date", how="left")
+    if res["xr"]:
+        xr_df = pd.DataFrame(res["xr"]); xr_df = xr_df[xr_df["energy"].astype(str).str.contains("0.1-0.8")] if "energy" in xr_df.columns else xr_df; xr_df["ts"] = pd.to_datetime(xr_df["time_tag"], utc=True); xr_df["date"] = xr_df["ts"].dt.strftime("%Y-%m-%d"); xr_df = xr_df.sort_values("ts"); xr_df["dt_m"] = xr_df["ts"].diff().dt.total_seconds().div(60.0).clip(lower=0.0, upper=10.0).fillna(1.0); xr_df["flux"] = pd.to_numeric(xr_df["flux"], errors="coerce").clip(lower=1e-9); xr_df["m_mins"] = np.where(xr_df["flux"] >= 1e-5, xr_df["dt_m"], 0.0); d_xr = xr_df.groupby("date").agg(xray_max=("flux", "max"), xray_mean=("flux", "mean"), flare_m_plus_mins=("m_mins", "sum")).reset_index(); d_xr["log_xray_max"] = np.log10(d_xr["xray_max"]); d_xr["log_xray_mean"] = np.log10(d_xr["xray_mean"]); merged = merged.merge(d_xr[["date", "log_xray_max", "log_xray_mean", "flare_m_plus_mins"]], on="date", how="left")
+    if res["ev"]:
+        ev_df = pd.DataFrame(res["ev"])
+        if not ev_df.empty and "begin_datetime" in ev_df.columns: ev_df["date"] = pd.to_datetime(ev_df["begin_datetime"], utc=True, errors="coerce").dt.strftime("%Y-%m-%d"); ev_df["is_rb"] = ev_df.get("type", pd.Series("", index=ev_df.index)).astype(str).str.contains("RSP|II|IV", case=False, regex=True).astype(float); merged = merged.merge(ev_df.groupby("date").agg(radio_burst_count=("is_rb", "sum")).reset_index(), on="date", how="left")
+    if res["pr"]:
+        pr_df = pd.DataFrame(res["pr"]); pr_df = pr_df[pr_df["energy"].astype(str).str.contains("10 MeV|10MeV", regex=True)] if "energy" in pr_df.columns else pr_df; pr_df["date"] = pd.to_datetime(pr_df["time_tag"], utc=True).dt.strftime("%Y-%m-%d"); pr_df["flux"] = pd.to_numeric(pr_df["flux"], errors="coerce").clip(lower=1e-3); d_pr = pr_df.groupby("date").agg(p_max=("flux", "max")).reset_index(); d_pr["log_proton_10mev_max"] = np.log10(d_pr["p_max"]); merged = merged.merge(d_pr[["date", "log_proton_10mev_max"]], on="date", how="left")
+    if res["el"]:
+        el_df = pd.DataFrame(res["el"]); el_df = el_df[el_df["energy"].astype(str).str.contains("2 MeV|2MeV", regex=True)] if "energy" in el_df.columns else el_df; el_df["date"] = pd.to_datetime(el_df["time_tag"], utc=True).dt.strftime("%Y-%m-%d"); el_df["flux"] = pd.to_numeric(el_df["flux"], errors="coerce").clip(lower=1e-2); d_el = el_df.groupby("date").agg(e_max=("flux", "max")).reset_index(); d_el["log_electron_2mev_max"] = np.log10(d_el["e_max"]); merged = merged.merge(d_el[["date", "log_electron_2mev_max"]], on="date", how="left")
+    if isinstance(res["ov"], dict):
+        obs_t, coords = str(res["ov"].get("Observation Time", ""))[:10], res["ov"].get("coordinates", [])
+        if obs_t and coords: merged.loc[merged["date"] == obs_t, "aurora_hemi_power_gw"] = round(float(np.sum([c[2] for c in coords if len(c) >= 3])) * 0.0025, 2)
+    if res["fp"]:
+        fp = pd.DataFrame(res["fp"])
+        if not fp.empty and "date" in fp.columns: fp["date"] = pd.to_datetime(fp["date"]).dt.strftime("%Y-%m-%d"); fp["flare_m_prob"] = pd.to_numeric(fp.get("m_class_1_day", np.nan), errors="coerce") / 100.0; fp["flare_x_prob"] = pd.to_numeric(fp.get("x_class_1_day", np.nan), errors="coerce") / 100.0; merged = merged.merge(fp[["date", "flare_m_prob", "flare_x_prob"]].drop_duplicates("date"), on="date", how="left")
     return merged
 def pull_noaa_benchmarks():
     kp_map, g1_map = {}, {}
@@ -351,11 +264,11 @@ class DropEmpty(BaseEstimator, TransformerMixin):
         X = X if hasattr(X, 'columns') else pd.DataFrame(X)
         return X[self.cols_] if self.cols_ else X.iloc[:, :1].fillna(0.0)
 
-def fit_fold_models(X_tr, y_tr, X_va):
+def fit_fold_models(X_tr, y_tr, X_va, et_jobs=-1):
     m_hgb = CalibratedClassifierCV(make_pipeline(DropEmpty(), HistGradientBoostingClassifier(max_iter=350, learning_rate=0.03, max_depth=5, min_samples_leaf=25, l2_regularization=1.5, random_state=42)), method="sigmoid", cv=TimeSeriesSplit(n_splits=3))
     m_hgb.fit(X_tr, y_tr); p_h = m_hgb.predict_proba(X_va)[:, 1]
     imp = SimpleImputer(strategy="median", keep_empty_features=True, add_indicator=True); X_tr_i = imp.fit_transform(X_tr); X_va_i = imp.transform(X_va)
-    m_et = ExtraTreesClassifier(n_estimators=250, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=-1); m_et.fit(X_tr_i, y_tr); p_e = m_et.predict_proba(X_va_i)[:, 1]
+    m_et = ExtraTreesClassifier(n_estimators=250, max_depth=11, min_samples_leaf=10, random_state=42, n_jobs=et_jobs); m_et.fit(X_tr_i, y_tr); p_e = m_et.predict_proba(X_va_i)[:, 1]
     m_lr = make_pipeline(RobustScaler(quantile_range=(5.0, 95.0)), LogisticRegression(C=0.25, max_iter=1000, random_state=42)); m_lr.fit(X_tr_i, y_tr); p_l = m_lr.predict_proba(X_va_i)[:, 1]
     return (m_hgb, imp, m_et, m_lr), (p_h, p_e, p_l)
 def optimize_blend_weights(y_true, p_list):
@@ -495,7 +408,7 @@ def train_and_forecast(df, benchmarks=None):
     train_df = df.dropna(subset=CORE_FEATURES + ['storm']).copy()
     X, y = train_df[FEATURE_COLS], train_df['storm'].astype(int)
     tscv = TimeSeriesSplit(n_splits=4); splits = list(tscv.split(X))
-    with ThreadPoolExecutor(max_workers=4) as ex: fold_res = list(ex.map(lambda sp: fit_fold_models(X.iloc[sp[0]], y.iloc[sp[0]], X.iloc[sp[1]])[1], splits))
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as ex: fold_res = list(ex.map(lambda sp: fit_fold_models(X.iloc[sp[0]], y.iloc[sp[0]], X.iloc[sp[1]], et_jobs=1)[1], splits))
     oof_y = [y.iloc[va_idx].values for _, va_idx in splits]; oof_hgb = [r[0] for r in fold_res]; oof_et = [r[1] for r in fold_res]; oof_lr = [r[2] for r in fold_res]
     y_val = np.concatenate(oof_y)
     p_h, p_e, p_l = np.concatenate(oof_hgb), np.concatenate(oof_et), np.concatenate(oof_lr)
