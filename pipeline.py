@@ -41,7 +41,7 @@ def fetch_first_available(urls):
                 print('Fetched:', url)
                 return json.loads(resp.read().decode('utf-8'))
         except Exception as e:
-            print('Fallback skip:', url, e)
+            pass
             last_err = e
     raise RuntimeError(f'All endpoints failed: {last_err}')
 def to_swpc_df(raw, rename_map=None):
@@ -120,14 +120,14 @@ def pull_noaa_realtime():
         kp1m['est_kp'] = pd.to_numeric(kp1m['estimated_kp' if 'estimated_kp' in kp1m.columns else 'kp'], errors='coerce')
         daily_kp = daily_kp.merge(kp1m.groupby('date').agg(kp_1m_max=('est_kp', 'max')).reset_index(), on='date', how='left')
     except Exception as e: print('1m Kp skip:', e)
-    plasma_df = to_swpc_df(fetch_first_available([b_sw + '/products/solar-wind/plasma-7-day.json', b_sw + '/products/solar-wind/plasma-3-day.json', b_sw + '/json/rtsw/rtsw_wind_1m.json']), {'proton_density': 'density', 'proton_speed': 'speed', 'proton_temperature': 'temperature'})
+    plasma_df = to_swpc_df(fetch_first_available([b_sw + '/json/rtsw/rtsw_wind_1m.json', b_sw + '/products/solar-wind/plasma-7-day.json', b_sw + '/products/solar-wind/plasma-3-day.json', b_sw + '/products/solar-wind/plasma-2-hour.json']), {'proton_density': 'density', 'proton_speed': 'speed', 'proton_temperature': 'temperature'})
     plasma_df['time_tag'] = pd.to_datetime(plasma_df['time_tag'], utc=True)
     plasma_df['date'] = plasma_df['time_tag'].dt.strftime('%Y-%m-%d')
     for col in ['density', 'speed', 'temperature']: plasma_df[col] = pd.to_numeric(plasma_df[col], errors='coerce') if col in plasma_df.columns else np.nan
     plasma_df.loc[(plasma_df['speed'] < 180) | (plasma_df['speed'] > 2500), 'speed'] = np.nan
     plasma_df.loc[(plasma_df['density'] <= 0) | (plasma_df['density'] > 250), 'density'] = np.nan
     plasma_df.loc[(plasma_df['temperature'] <= 0) | (plasma_df['temperature'] > 1e7), 'temperature'] = np.nan
-    mag_df = to_swpc_df(fetch_first_available([b_sw + '/products/solar-wind/mag-7-day.json', b_sw + '/products/solar-wind/mag-3-day.json', b_sw + '/json/rtsw/rtsw_mag_1m.json']))
+    mag_df = to_swpc_df(fetch_first_available([b_sw + '/json/rtsw/rtsw_mag_1m.json', b_sw + '/products/solar-wind/mag-7-day.json', b_sw + '/products/solar-wind/mag-3-day.json', b_sw + '/products/solar-wind/mag-2-hour.json']))
     mag_df['time_tag'] = pd.to_datetime(mag_df['time_tag'], utc=True)
     mag_df['date'] = mag_df['time_tag'].dt.strftime('%Y-%m-%d')
     for col in ['bx_gsm', 'by_gsm', 'bz_gsm', 'bt']: mag_df[col] = pd.to_numeric(mag_df[col], errors='coerce') if col in mag_df.columns else np.nan
