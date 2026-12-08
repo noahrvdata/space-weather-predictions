@@ -1,0 +1,33 @@
+{
+  "validation": "causal_nested_5fold_gap1",
+  "oof_rows": 2168,
+  "roc_auc_ci95": [
+    0.7825,
+    0.864
+  ],
+  "pr_auc_ci95": [
+    0.3199,
+    0.4812
+  ],
+  "bss_ci95": [
+    0.1304,
+    0.2478
+  ],
+  "ece_ci95": [
+    0.0116,
+    0.0286
+  ],
+  "persistence_bss": -0.366,
+  "regimes": {
+    "solar_min": {
+      "n": 1283,
+      "auc": 0.7951,
+      "bss": 0.0614
+    },
+    "solar_max": {
+      "n": 885,
+      "auc": 0.8001,
+      "bss": 0.2139
+    }
+  }
+}

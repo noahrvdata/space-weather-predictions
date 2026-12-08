@@ -137,7 +137,7 @@ def merge_nasa_donki(df):
     for _, sims in res_list:
         for s in sims:
             if not isinstance(s, dict): continue
-            mc = str(s.get("modelCompletionTime") or "")[:10]
+            mc_ts = pd.to_datetime(s.get("modelCompletionTime"), utc=True, errors="coerce"); mc = mc_ts.strftime("%Y-%m-%d") if pd.notna(mc_ts) else ""
             if len(mc) < 10: continue
             spd = max([float(c["speed"]) for c in (s.get("cmeInputs") or []) if isinstance(c, dict) and c.get("speed") is not None], default=0.0)
             ekp = max([float(s[k]) for k in ["kp_18", "kp_90", "kp_135", "kp_180"] if s.get(k) is not None], default=0.0)
@@ -150,7 +150,7 @@ def merge_nasa_donki(df):
                 if pd.isna(a_dt): continue
                 for off in (-1, 0, 1):
                     obs_str = (a_dt + pd.Timedelta(days=off - 1)).strftime("%Y-%m-%d")
-                    if mc <= obs_str:
+                    if pd.notna(mc_ts) and mc_ts <= pd.Timestamp(obs_str + "T23:59:59Z"):
                         pr = 0.5 if (is_gb or off != 0) else 1.0
                         d_p[obs_str] = max(d_p.get(obs_str, 0.0), pr); d_s[obs_str] = max(d_s.get(obs_str, 0.0), spd); d_k[obs_str] = max(d_k.get(obs_str, 0.0), ekp)
     w_s = q_start if need_full else (now_d - pd.Timedelta(days=10)); m_q = df["date"] >= w_s.strftime("%Y-%m-%d")
@@ -278,7 +278,7 @@ def update_dataset():
     combined['kp_momentum_3d'] = combined['kp_max'] - combined['kp_avg_7']
     combined['dst_min_2d'] = combined['dst_min'].rolling(2, min_periods=1).min()
     combined['next_kp_max'] = combined['kp_max'].shift(-1)
-    combined['storm'] = np.where(combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
+    td_u = datetime.now(timezone.utc).strftime('%Y-%m-%d'); combined['storm'] = np.where((combined['forecast_date'].astype(str) < td_u) & combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
     combined = merge_nasa_donki(merge_gfz_hp30(combined.drop(columns=['next_kp_max', 'bz_south_2d_sum', 'newell_2d_sum'], errors='ignore')))
     combined.to_csv(DATASET_CSV, index=False)
     return combined, (kp_map, g1_map)
@@ -379,15 +379,15 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
         ax.grid(True, linestyle=':', alpha=0.22, color='#8b949e')
         for spine in ax.spines.values(): spine.set_color('#30363d')
     fpr, tpr, _ = roc_curve(y_val, val_probs)
-    ax_r.plot(fpr, tpr, color='#58a6ff', linewidth=2, label=f'OOF ROC Curve (AUC = {metrics["roc_auc"]:.3f})')
+    _aud = _LAST_AUDIT.get('summary', {}); _aci = _aud.get('roc_auc_ci95'); _bci = _aud.get('bss_ci95'); _at = f' [{_aci[0]:.3f}-{_aci[1]:.3f}]' if _aci and _aci[0] is not None else ''; _bt = f' [{_bci[0]:+.3f},{_bci[1]:+.3f}]' if _bci and _bci[0] is not None else ''; ax_r.plot(fpr, tpr, color='#58a6ff', linewidth=2, label=f'Causal OOF ROC (AUC={metrics["roc_auc"]:.3f}{_at})')
     ax_r.plot([0, 1], [0, 1], color='#8b949e', linestyle='--', linewidth=1, label='Random Baseline')
-    ax_r.set_title('Expanding-Window OOF ROC Discrimination', color='#f0f6fc', fontsize=10, fontweight='bold')
+    ax_r.set_title('Causal Nested OOF ROC (gap=1d, 95% CI)', color='#f0f6fc', fontsize=10, fontweight='bold')
     ax_r.set_xlabel('False Positive Rate (0-1, unitless)', color='#c9d1d9')
     ax_r.set_ylabel('True Positive Rate / Recall (0-1)', color='#c9d1d9')
     ax_r.legend(loc='lower right', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
     n_b = min(8, max(2, len(np.unique(val_probs))))
     prob_true, prob_pred = calibration_curve(y_val, val_probs, n_bins=n_b, strategy='uniform')
-    ax_c.plot(prob_pred * 100.0, prob_true * 100.0, color='#3fb950', marker='o', linewidth=2, label=f'Calibrated Ensemble (ECE={metrics["ece"]:.3f}, BSS={metrics["brier_skill_score"]:+.3f})')
+    ax_c.plot(prob_pred * 100.0, prob_true * 100.0, color='#3fb950', marker='o', linewidth=2, label=f'Causal Ensemble (ECE={metrics["ece"]:.3f}, BSS={metrics["brier_skill_score"]:+.3f}{_bt})')
     ax_c.plot([0, 100], [0, 100], color='#8b949e', linestyle='--', linewidth=1, label='Perfect Calibration (y=x)')
     ax_c.set_title('Probability Reliability Curve', color='#f0f6fc', fontsize=10, fontweight='bold')
     ax_c.set_xlabel('Mean Predicted Storm Probability (%)', color='#c9d1d9'); ax_c.set_xlim(0, 100)
@@ -435,10 +435,21 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
     plt.close(fig)
     cols = [c for c in (active_cols or []) if c in df.columns]
     if X_fit is not None and y_fit is not None and len(cols) > 0:
-        imp = SimpleImputer(strategy="median", keep_empty_features=True).fit(X_fit[cols])
-        et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=1)
-        et.fit(imp.transform(X_fit[cols]), np.asarray(y_fit, dtype=int))
-        sc = pd.Series(et.feature_importances_, index=cols).sort_values().tail(15)
+        if _LAST_AUDIT.get("last_models") is not None and len(_LAST_AUDIT.get("last_va", [])) > 0:
+            mh, mi, me, ml = _LAST_AUDIT["last_models"]; me.n_jobs = -1
+            vi, lw, lc = _LAST_AUDIT["last_va"], _LAST_AUDIT["last_w"], _LAST_AUDIT["last_cal"]
+            Xv, yv = X_fit[cols].iloc[vi].copy(), np.asarray(y_fit, dtype=int)[vi]
+            def _pe(Z): Zi = mi.transform(Z); return apply_platt_logit(lc, lw[0]*mh.predict_proba(Z)[:,1] + lw[1]*me.predict_proba(Zi)[:,1] + lw[2]*ml.predict_proba(Zi)[:,1])
+            b0, rng, imps = float(brier_score_loss(yv, _pe(Xv))), np.random.default_rng(42), {}
+            for c in cols:
+                ds = []
+                for _ in range(2): Xp = Xv.copy(); Xp[c] = rng.permutation(Xp[c].to_numpy()); ds.append(float(brier_score_loss(yv, _pe(Xp))) - b0)
+                imps[c] = max(0.0, float(np.mean(ds))) * 1000.0
+            sc, imp_lbl = pd.Series(imps).sort_values().tail(15), "Out-of-Sample Perm dBrier (x1e-3)"
+        else:
+            imp = SimpleImputer(strategy="median", keep_empty_features=True).fit(X_fit[cols])
+            et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=1).fit(imp.transform(X_fit[cols]), np.asarray(y_fit, dtype=int))
+            sc, imp_lbl = pd.Series(et.feature_importances_, index=cols).sort_values().tail(15) * 100.0, "Split Importance (% of Total)"
         fig2, (b1, b2) = plt.subplots(1, 2, figsize=(13.4, 6.2), gridspec_kw={"width_ratios": [1.2, 1]})
         fig2.patch.set_facecolor("#0d1117")
         for ax in (b1, b2):
@@ -446,15 +457,15 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             ax.tick_params(colors="#c9d1d9", labelsize=8.5)
             for sp in ax.spines.values(): sp.set_color("#30363d")
         b1.grid(True, ls=":", alpha=0.22, color="#8b949e")
-        b1.barh([c + ' [' + next((u for k,u in (('wind','km/s'),('bz','nT'),('bt','nT'),('dst','nT'),('kp','0-9'),('hp30','0-9'),('f107','sfu'),('xray','W/m2'),('proton','pfu'),('electron','efu'),('aurora','GW'),('dens','p/cm3'),('prob','%'),('cme','km/s')) if k in c.lower()), 'idx') + ']' for c in sc.index], sc.values * 100.0, color='#58a6ff'); b1.set_xlabel('Split Importance (% of Total)', color='#c9d1d9')
-        b1.set_title("Top 15 Active Drivers (with Units)", color="#f0f6fc", fontsize=10, fontweight="bold")
+        b1.barh([c + ' [' + next((u for k,u in (('wind','km/s'),('bz','nT'),('bt','nT'),('dst','nT'),('kp','0-9'),('hp30','0-9'),('f107','sfu'),('xray','W/m2'),('proton','pfu'),('electron','efu'),('aurora','GW'),('dens','p/cm3'),('prob','%'),('cme','km/s')) if k in c.lower()), 'idx') + ']' for c in sc.index], sc.values, color='#58a6ff'); b1.set_xlabel(imp_lbl, color='#c9d1d9')
+        b1.set_title("Top 15 Ensemble Drivers (Out-of-Sample)", color="#f0f6fc", fontsize=10, fontweight="bold")
         hm_c = ["kp_max", "wind_max", "bz_min", "hp30_max"]
         hm_c = [c for c in hm_c if c in df.columns]
         rec = df.sort_values("date").tail(14).copy()
         if len(hm_c) > 0 and not rec.empty:
-            raw_m = rec[hm_c].apply(pd.to_numeric, errors="coerce")
-            if "bz_min" in raw_m: raw_m["bz_min"] = (-raw_m["bz_min"]).clip(lower=0.0)
-            q95 = raw_m.quantile(0.95).replace(0.0, np.nan).fillna(1.0)
+            hist_m = df[hm_c].apply(pd.to_numeric, errors="coerce"); raw_m = rec[hm_c].apply(pd.to_numeric, errors="coerce")
+            if "bz_min" in raw_m: hist_m["bz_min"] = (-hist_m["bz_min"]).clip(lower=0.0); raw_m["bz_min"] = (-raw_m["bz_min"]).clip(lower=0.0)
+            q95 = hist_m.quantile(0.95).replace(0.0, np.nan).fillna(1.0)
             norm_v = (raw_m / q95).clip(0.0, 1.5).to_numpy().T
             im = b2.imshow(norm_v, aspect="auto", cmap="YlOrRd", vmin=0.0, vmax=1.2)
             b2.set_yticks(range(len(hm_c)))
@@ -466,10 +477,10 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             for r_i in range(norm_v.shape[0]):
                 for c_i in range(norm_v.shape[1]):
                     b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}" if np.isfinite(norm_v[r_i, c_i]) else "0.0", ha="center", va="center", color="#0d1117" if norm_v[r_i, c_i] > 0.65 else "#f0f6fc", fontsize=6.5, fontweight="bold")
-            b2.set_title("14-Day Driver Intensity (x95th Pct)", color="#f0f6fc", fontsize=10, fontweight="bold")
+            b2.set_title("14-Day Intensity (x All-Time 95th Pct)", color="#f0f6fc", fontsize=10, fontweight="bold")
             cb = fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03); cb.set_label('Intensity (x 95th Pct)', color='#c9d1d9', fontsize=8.5); cb.ax.tick_params(colors='#c9d1d9', labelsize=8)
         plt.tight_layout()
-        fig2.text(0.5, 0.01, 'What this shows: Left ranks the 15 strongest features by ExtraTrees importance (%) with physical units.\nRight shows 14-day driver intensity scaled to each driver 95th pct (1.0 = top 5%; South Bz inverted to +nT).', ha='center', va='bottom', color='#8b949e', fontsize=8.2); fig2.subplots_adjust(bottom=0.19); fig2.savefig(DRV_PNG, dpi=200, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
+        fig2.text(0.5, 0.01, 'What this shows: Left ranks top 15 ensemble drivers by out-of-sample permutation dBrier (x1e-3) with units.\nRight shows 14-day driver intensity scaled to all-time 95th pct (1.0 = top 5%; South Bz inverted to +nT).', ha='center', va='bottom', color='#8b949e', fontsize=8.2); fig2.subplots_adjust(bottom=0.19); fig2.savefig(DRV_PNG, dpi=200, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
         plt.close(fig2)
     print("Saved extra charts:", PR_PNG, DRV_PNG)
 
@@ -551,31 +562,48 @@ def apply_platt_logit(cal, p):
     if cal is None or float(cal.coef_[0,0])<=0.0: return np.clip(np.asarray(p,float),1e-6,1-1e-6)
     return cal.predict_proba(_logit_vec(p))[:,1]
 
-def _eval_oof_cols(train_df,cols,return_cal=False):
-    X,y=train_df[cols],train_df["storm"].astype(int)
-    tscv = TimeSeriesSplit(n_splits=4)
-    splits = list(tscv.split(X))
-    wn = min(4, os.cpu_count() or 2)
-    with ThreadPoolExecutor(max_workers=wn) as ex:fold_res=list(ex.map(lambda sp:fit_fold_models(X.iloc[sp[0]],y.iloc[sp[0]],X.iloc[sp[1]],et_jobs=1)[1],splits))
-    fy=[y.iloc[va].values for _,va in splits]
-    fP=[np.column_stack(r) for r in fold_res]
-    y_val = np.concatenate(fy)
-    all_P = np.vstack(fP)
-    pl=[all_P[:,0],all_P[:,1],all_P[:,2]]
-    weights=optimize_blend_weights(y_val,pl)
-    w_arr = np.array(weights)
-    fp_raw = [P @ w_arr for P in fP]
-    vp_raw = np.concatenate(fp_raw)
-    kn = range(len(fp_raw))
-    vp=np.concatenate([apply_platt_logit(fit_platt_logit(np.concatenate([fp_raw[j] for j in kn if j!=i]),np.concatenate([fy[j] for j in kn if j!=i])),fp_raw[i]) for i in kn])
-    cal_full = fit_platt_logit(vp_raw, y_val)
-    brier=float(brier_score_loss(y_val,vp))
-    bb=float(np.mean((y_val-y_val.mean())**2))
-    bss=float(1-brier/bb) if bb>0 else 0.0
-    auc_v = float(roc_auc_score(y_val, vp))
-    ap_v=float(average_precision_score(y_val,vp))
-    out=(y_val,vp,weights,brier,bss,auc_v,ap_v,compute_ece(y_val,vp))
-    return (*out,cal_full) if return_cal else out
+_LAST_AUDIT = {}
+def _eval_oof_cols(train_df, cols, return_cal=False):
+    X, y = train_df[cols], train_df["storm"].astype(int)
+    splits = list(TimeSeriesSplit(n_splits=5, gap=1).split(X))
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as ex: fall = list(ex.map(lambda sp: fit_fold_models(X.iloc[sp[0]], y.iloc[sp[0]], X.iloc[sp[1]], et_jobs=1), splits))
+    fy, fP = [y.iloc[va].values for _, va in splits], [np.column_stack(r[1]) for r in fall]
+    vp_l, wl, cl = [], (0.34, 0.33, 0.33), None
+    for i in range(1, len(splits)):
+        pP, py = np.vstack(fP[:i]), np.concatenate(fy[:i])
+        wi = optimize_blend_weights(py, [pP[:, 0], pP[:, 1], pP[:, 2]])
+        ci = fit_platt_logit(pP @ np.array(wi), py)
+        vp_l.append(apply_platt_logit(ci, fP[i] @ np.array(wi))); wl, cl = wi, ci
+    y_val, vp = np.concatenate(fy[1:]), np.concatenate(vp_l)
+    ay, aP = np.concatenate(fy), np.vstack(fP)
+    weights = optimize_blend_weights(ay, [aP[:, 0], aP[:, 1], aP[:, 2]])
+    cal_full = fit_platt_logit(aP @ np.array(weights), ay)
+    brier, bb = float(brier_score_loss(y_val, vp)), float(np.mean((y_val - y_val.mean()) ** 2))
+    bss, auc_v, ap_v, ece_v = (float(1.0 - brier / bb) if bb > 0 else 0.0), float(roc_auc_score(y_val, vp)), float(average_precision_score(y_val, vp)), compute_ece(y_val, vp)
+    if return_cal:
+        ev_i = np.concatenate([va for _, va in splits[1:]])
+        _LAST_AUDIT.clear(); _LAST_AUDIT.update({"last_models": fall[-1][0], "last_va": splits[-1][1], "last_w": wl, "last_cal": cl})
+        rng, n, ba, bp, bs, be = np.random.default_rng(42), len(y_val), [], [], [], []
+        for _ in range(400):
+            ix = rng.integers(0, n, n); yb, pb = y_val[ix], vp[ix]
+            if len(np.unique(yb)) < 2: continue
+            br, b0 = float(brier_score_loss(yb, pb)), float(np.mean((yb - yb.mean()) ** 2))
+            ba.append(float(roc_auc_score(yb, pb))); bp.append(float(average_precision_score(yb, pb))); bs.append(float(1.0 - br / b0) if b0 > 0 else 0.0); be.append(compute_ece(yb, pb))
+        q = lambda a: [round(float(np.percentile(a, 2.5)), 4), round(float(np.percentile(a, 97.5)), 4)] if a else [None, None]
+        a_ci, p_ci, b_ci, e_ci = q(ba), q(bp), q(bs), q(be); ev = train_df.iloc[ev_i]
+        pers = (pd.to_numeric(ev["kp_max"], errors="coerce").fillna(0.0) >= 5.0).astype(float).to_numpy()
+        p_bss = float(1.0 - brier_score_loss(y_val, pers) / bb) if bb > 0 else 0.0
+        sf = pd.to_numeric(ev["solar_flux"], errors="coerce").to_numpy() if "solar_flux" in ev.columns else np.full(n, np.nan); reg = {}
+        for nm, msk in (("solar_min", sf < 100.0), ("solar_max", sf >= 100.0)):
+            if np.sum(msk) >= 50 and len(np.unique(y_val[msk])) == 2:
+                bm, b0m = float(brier_score_loss(y_val[msk], vp[msk])), float(np.mean((y_val[msk] - y_val[msk].mean()) ** 2))
+                reg[nm] = {"n": int(np.sum(msk)), "auc": round(float(roc_auc_score(y_val[msk], vp[msk])), 4), "bss": round(float(1.0 - bm / b0m), 4) if b0m > 0 else 0.0}
+        aud = {"validation": "causal_nested_5fold_gap1", "oof_rows": int(n), "roc_auc_ci95": a_ci, "pr_auc_ci95": p_ci, "bss_ci95": b_ci, "ece_ci95": e_ci, "persistence_bss": round(p_bss, 4), "regimes": reg}
+        _LAST_AUDIT["summary"] = aud; json.dump(aud, open(os.path.join(STATS_DIR, "scientific_audit.json"), "w", encoding="utf-8"), indent=2)
+        print(f"[AUDIT] Causal OOF (n={n}, gap=1): AUC CI={a_ci} | BSS CI={b_ci} | ECE CI={e_ci} | Pers BSS={p_bss:+.3f} | {reg}")
+    out = (y_val, vp, weights, brier, bss, auc_v, ap_v, ece_v)
+    return (*out, cal_full) if return_cal else out
+
 
 def select_gated_features(train_df):
     gate_p = os.path.join(STATS_DIR, "active_features.json"); new_all = {c for g in NEW_GROUPS.values() for c in g}
@@ -611,10 +639,10 @@ def train_and_forecast(df, benchmarks=None):
     noaa_kp_map, noaa_g1_map = benchmarks if benchmarks is not None else pull_noaa_benchmarks()
     cand = pd.DataFrame({"forecast_date": recent_df["forecast_date"].values, "actual_storm": recent_df["storm"].values, "probability": np.round(probs, 6), "predicted_storm": (probs >= best_t).astype(int), "risk_level": risk_arr, "noaa_swpc_kp_forecast": [noaa_kp_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "noaa_swpc_g1_prob": [noaa_g1_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "updated_utc": now_utc})
     if os.path.exists(FORECASTS_CSV):
-        prev = pd.read_csv(FORECASTS_CSV); actual_map = df.dropna(subset=["storm"]).set_index("forecast_date")["storm"].to_dict(); prev["actual_storm"] = prev["forecast_date"].map(actual_map).fillna(prev["actual_storm"])
+        td_u = datetime.now(timezone.utc).strftime("%Y-%m-%d"); prev = pd.read_csv(FORECASTS_CSV); prev.loc[prev["forecast_date"].astype(str) >= td_u, "actual_storm"] = np.nan; actual_map = df.dropna(subset=["storm"]).set_index("forecast_date")["storm"].to_dict(); prev["actual_storm"] = prev["forecast_date"].map(actual_map).fillna(prev["actual_storm"])
         for col in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob"]:
             if col not in prev.columns: prev[col] = np.nan
-        existing_dates = set(prev["forecast_date"].astype(str)); forecasts_all = pd.concat([prev, cand[~cand["forecast_date"].astype(str).isin(existing_dates)], cand.tail(2)], ignore_index=True).sort_values("forecast_date")
+        existing_dates = set(prev["forecast_date"].astype(str)); forecasts_all = pd.concat([prev, cand[~cand["forecast_date"].astype(str).isin(existing_dates)], cand[cand["forecast_date"].astype(str) > td_u]], ignore_index=True).sort_values("forecast_date")
         for bcol in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob"]: forecasts_all[bcol] = forecasts_all.groupby("forecast_date")[bcol].transform(lambda s: s.bfill().ffill())
         forecasts_all = forecasts_all.drop_duplicates(subset=["forecast_date"], keep="last")
     else: forecasts_all = cand
@@ -637,11 +665,11 @@ def sync_kaggle(forecasts_df):
     forecasts_df.to_csv(os.path.join(KAGGLE_STAGE, 'latest_forecasts.csv'), index=False)
     for src, dst in [(DATASET_CSV, 'space_weather_dataset.csv'), (METRICS_CSV, 'model_metrics_history.csv'), (CHART_PNG, 'forecast_chart.png'), (DIAG_PNG, 'validation_diagnostics.png'), (PR_PNG, 'threshold_pr_diagnostics.png'), (DRV_PNG, 'feature_drivers.png')]:
         if os.path.exists(src): shutil.copy2(src, os.path.join(KAGGLE_STAGE, dst))
-    desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a Brier-optimized 3-model calibrated ensemble (HistGradientBoosting + ExtraTrees + LogisticRegression) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, ICME magnetic cloud diagnostics (plasma beta, proton temperature ratio, Newell & Akasofu coupling), Kyoto Dst, GOES log X-ray/particle flux, OVATION auroral power, 27-day coronal hole recurrence, and GFZ Hp30, NASA DONKI WSA-Enlil CME arrivals, IMF sigmaB/Alfven Mach, Platt-Logit calibration, and NOAA SWPC G1+ benchmarks.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < Optimal OOF Threshold | **MODERATE**: >= Optimal Threshold & < 50% | **HIGH**: >= 50%' + chr(10)*2 + 'Source code & live charts: https://github.com/noahrvdata/space-weather-predictions'
+    desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a Brier-optimized 3-model calibrated ensemble (HistGradientBoosting + ExtraTrees + LogisticRegression) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, ICME magnetic cloud diagnostics (plasma beta, proton temperature ratio, Newell & Akasofu coupling), Kyoto Dst, GOES log X-ray/particle flux, OVATION auroral power, 27-day coronal hole recurrence, and GFZ Hp30, NASA DONKI WSA-Enlil CME arrivals, IMF sigmaB/Alfven Mach, Platt-Logit calibration, and NOAA SWPC G1+ benchmarks.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < Optimal OOF Threshold | **MODERATE**: >= Optimal Threshold & < 50% | **HIGH**: >= 50%' + chr(10)*2 + '### Validation & Data Provenance\n- **Strictly Causal Nested OOF (5-fold, 1-day embargo):** Blend weights and Platt calibration for each fold are fit exclusively on earlier folds, with 95% bootstrap CIs and Solar Min/Max stratification.\n- **Prospective Integrity:** Storm outcomes are labeled only after UTC day completion, and issued daily probabilities are locked once the target UTC day starts.\n- **Data Provenance:** Historical training records use NASA SPDF OMNI2 definitive archives; live updates use operational NOAA SWPC, GFZ Hp30, and NASA DONKI quick-look telemetry.\n\nSource code & live charts: https://github.com/noahrvdata/space-weather-predictions'
     f_cols = [{'name': 'forecast_date', 'description': 'Target UTC date (YYYY-MM-DD)', 'type': 'string'}, {'name': 'actual_storm', 'description': 'Observed binary outcome (1 if next-day Kp >= 5.0)', 'type': 'number'}, {'name': 'probability', 'description': 'Calibrated ensemble storm probability (0 to 1)', 'type': 'number'}, {'name': 'predicted_storm', 'description': 'Binary storm alert flag using optimal OOF F1 threshold', 'type': 'number'}, {'name': 'risk_level', 'description': 'LOW, MODERATE, or HIGH (>=50%)', 'type': 'string'}, {'name': 'noaa_swpc_kp_forecast', 'description': 'Official NOAA SWPC predicted max Kp benchmark', 'type': 'number'}, {'name': 'noaa_swpc_g1_prob', 'description': 'Official NOAA SWPC G1+ storm probability benchmark (0 to 1)', 'type': 'number'}, {'name': 'updated_utc', 'description': 'UTC generation timestamp', 'type': 'string'}]
-    meta = {'title': 'Space Weather Daily Predictions', 'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities, Dst, ICME & solar wind data', 'description': desc, 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}], 'keywords': ['earth and nature', 'astronomy', 'time series analysis', 'weather and climate', 'gradient boosting'], 'resources': [{'path': 'latest_forecasts.csv', 'description': 'Daily next-day geomagnetic storm probabilities, risk tiers, and NOAA SWPC benchmarks', 'schema': {'fields': f_cols}}, {'path': 'space_weather_dataset.csv', 'description': 'Historical OMNI2-backfilled and real-time daily solar wind, ICME plasma beta/temp, Kyoto Dst, GOES X-ray/particle, OVATION aurora, and Kp features'}, {'path': 'model_metrics_history.csv', 'description': 'Expanding-window OOF ROC-AUC, PR-AUC, Brier Skill Score, ECE, optimal threshold & blend weights'}]}
+    meta = {'title': 'Space Weather Daily Predictions', 'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities, Dst, ICME & solar wind data', 'description': desc, 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}], 'keywords': ['earth and nature', 'astronomy', 'time series analysis', 'weather and climate', 'gradient boosting'], 'resources': [{'path': 'latest_forecasts.csv', 'description': 'Daily next-day geomagnetic storm probabilities, risk tiers, and NOAA SWPC benchmarks', 'schema': {'fields': f_cols}}, {'path': 'space_weather_dataset.csv', 'description': 'Historical OMNI2-backfilled and real-time daily solar wind, ICME plasma beta/temp, Kyoto Dst, GOES X-ray/particle, OVATION aurora, and Kp features'}, {'path': 'model_metrics_history.csv', 'description': 'Strictly causal nested OOF ROC-AUC, PR-AUC, Brier Skill Score, ECE, optimal threshold & blend weights'}, {'path': 'forecast_chart.png', 'description': '30-day next-day G1+ storm probabilities (%) vs. NOAA SWPC benchmarks, observed daily max Kp (0-9), and prior-day solar wind speed (km/s) & min IMF Bz (nT).'}, {'path': 'validation_diagnostics.png', 'description': 'Strictly causal nested OOF validation (gap=1 day): ROC discrimination (AUC with 95% CI) and reliability curve (ECE & BSS with 95% CI).'}, {'path': 'threshold_pr_diagnostics.png', 'description': 'Precision-Recall trade-off (%) vs. historical storm base rate and F1 score (0-1) across alert probability cutoffs.'}, {'path': 'feature_drivers.png', 'description': 'Top 15 ensemble drivers by out-of-sample permutation dBrier (x1e-3) with physical units, plus 14-day driver intensity scaled to all-time 95th percentiles.'}]}
     with open(os.path.join(KAGGLE_STAGE, 'dataset-metadata.json'), 'w') as f: json.dump(meta, f, indent=2)
-    msg = 'v10.4: PR/driver charts + Platt-Logit ensemble ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    msg = 'v10.5: causal nested calibration, ensemble permutation drivers & UTC lock ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')
     res = subprocess.run(['kaggle', 'datasets', 'version', '-p', KAGGLE_STAGE, '-m', msg, '--dir-mode', 'zip'], capture_output=True, text=True)
     print('KAGGLE VERSION STDOUT:', res.stdout)
     print('KAGGLE VERSION STDERR:', res.stderr)
