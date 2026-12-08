@@ -14,5 +14,5 @@
 ### Latest Operational Forecast (`2026-12-09`)
 - **Storm Probability (`Kp >= 5.0`):** `1.12%` (**LOW** | Alert Thr: `18.8%`)
 - **Expanding-Window OOF:** ROC-AUC `0.822` | PR-AUC `0.399` | BSS `+0.188` | ECE `0.016`
-- **Last Updated (UTC):** `2026-12-08T20:18:33Z`
+- **Last Updated (UTC):** `2026-12-08T20:19:24Z`
 <!-- LIVE_FORECAST_END -->
