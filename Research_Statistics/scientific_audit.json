@@ -2,32 +2,32 @@
   "validation": "causal_nested_5fold_gap1",
   "oof_rows": 2168,
   "roc_auc_ci95": [
-    0.7825,
-    0.864
+    0.7802,
+    0.8604
   ],
   "pr_auc_ci95": [
-    0.3199,
-    0.4812
+    0.318,
+    0.4817
   ],
   "bss_ci95": [
-    0.1304,
-    0.2478
+    0.1285,
+    0.2449
   ],
   "ece_ci95": [
-    0.0116,
-    0.0286
+    0.0114,
+    0.0284
   ],
   "persistence_bss": -0.366,
   "regimes": {
     "solar_min": {
       "n": 1283,
-      "auc": 0.7951,
-      "bss": 0.0614
+      "auc": 0.7903,
+      "bss": 0.059
     },
     "solar_max": {
       "n": 885,
-      "auc": 0.8001,
-      "bss": 0.2139
+      "auc": 0.7988,
+      "bss": 0.2134
     }
   },
   "baselines": {
@@ -42,13 +42,13 @@
   "severity": {
     "g1_5_to_5_9": {
       "events": 100,
-      "mean_pred_prob": 0.2167,
+      "mean_pred_prob": 0.2182,
       "recall_at_thr": 0.41
     },
     "g2_plus_6_plus": {
       "events": 46,
-      "mean_pred_prob": 0.3194,
-      "recall_at_thr": 0.6957
+      "mean_pred_prob": 0.3234,
+      "recall_at_thr": 0.6739
     }
   }
 }

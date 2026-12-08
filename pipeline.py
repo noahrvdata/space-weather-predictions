@@ -280,6 +280,13 @@ def update_dataset():
     combined['next_kp_max'] = combined['kp_max'].shift(-1)
     td_u = datetime.now(timezone.utc).strftime('%Y-%m-%d'); combined['storm'] = np.where((combined['forecast_date'].astype(str) < td_u) & combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
     combined = merge_nasa_donki(merge_gfz_hp30(combined.drop(columns=['next_kp_max', 'bz_south_2d_sum', 'newell_2d_sum'], errors='ignore')))
+    for zc in ['radio_burst_count','flare_m_plus_mins','flare_m_prob','flare_x_prob','donki_cme_arrival_prob','donki_cme_max_speed','donki_enlil_kp_max']:
+      if zc in combined.columns: combined[zc] = pd.to_numeric(combined[zc], errors='coerce').fillna(0.0)
+    feat_only = [c for c in FEATURE_COLS if c in combined.columns]
+    na_s = combined[feat_only].isna().sum().sort_values(ascending=False)
+    high_na = [f'{k}({v/len(combined):.0%})' for k, v in na_s.items() if v / len(combined) > 0.40] or 'none'
+    top_s = ', '.join(f'{k}:{int(v)}' for k, v in na_s.head(5).items() if v > 0) or 'none'
+    print(f'[NaN AUDIT] Feature NaNs: {int(na_s.sum())} | Top: {top_s} | >40% NaN: {high_na}')
     combined.to_csv(DATASET_CSV, index=False)
     return combined, (kp_map, g1_map)
 def compute_ece(y_true, y_prob, n_bins=10):
