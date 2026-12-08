@@ -45,6 +45,7 @@ KAGGLE_STAGE = '/tmp/kaggle_space_weather_publish'
 CORE_FEATURES = ['kp_max', 'kp_mean', 'wind_mean', 'wind_max', 'bz_mean', 'bz_min', 'density_mean', 'density_max', 'pressure_max', 'electric_max', 'coupling_mean', 'sunspots', 'solar_flux', 'kp_avg_3', 'kp_avg_7', 'kp_avg_27', 'kp_27_days_ago', 'kp_change']
 NEW_GROUPS = {"omni_rtsw_physics": ["imf_sigma_b_mean", "alfven_mach_min", "alfven_mach_mean"], "gfz_hp30": ["hp30_max", "hp30_last_3h_max", "hp30_ramp_6h"], "nasa_donki": ["donki_cme_arrival_prob", "donki_cme_max_speed", "donki_enlil_kp_max"]}
 EXTRA_FEATURES = ["bt_mean", "bt_max", "newell_mean", "newell_max", "newell_sum_3d", "akasofu_mean", "bz_south_frac", "bz_south_int", "bz_south_int_2d", "bz_south_streak_mins", "dp_dt_max", "proton_temp_mean", "temp_ratio_exp", "plasma_beta_min", "wind_change", "wind_avg_3", "wind_27_days_ago", "bz_27_days_ago", "kp_rec_max_26_28", "newell_avg_2", "coupling_trend", "density_spike", "ap_daily", "kp_std", "kp_1m_max", "kp_last_3h_mean", "storm_streak_days", "days_since_last_storm", "dst_min", "dst_mean", "dst_change", "dst_recovery", "log_xray_max", "log_xray_mean", "flare_m_plus_mins", "log_xray_lag1", "radio_burst_count", "log_proton_10mev_max", "log_electron_2mev_max", "aurora_hemi_power_gw", "noaa_g1_prob", "sin_doy", "cos_doy", "semiannual_rm", "kp_2_days_ago", "cme_transit_hours", "fast_wind_hours", "shock_proxy", "bz_min_2d", "alfven_shock_idx", "clock_sin2_mean", "kp_momentum_3d", "dst_min_2d", "flare_m_prob", "flare_x_prob"] + [c for g in NEW_GROUPS.values() for c in g]
+EXTRA_FEATURES = EXTRA_FEATURES + [c for c in ['wind_rec_max_26_28','newell_rec_max_26_28','kp_rec_max_53_55','wind_rec_max_53_55','flux_x_wind','flux_x_bz'] if c not in EXTRA_FEATURES]
 FEATURE_COLS = CORE_FEATURES + EXTRA_FEATURES
 KP_TO_AP = {0: 0, 1: 4, 2: 7, 3: 15, 4: 27, 5: 48, 6: 80, 7: 140, 8: 240, 9: 400}
 def fetch_first_available(urls):
@@ -282,6 +283,12 @@ def update_dataset():
     combined = merge_nasa_donki(merge_gfz_hp30(combined.drop(columns=['next_kp_max', 'bz_south_2d_sum', 'newell_2d_sum'], errors='ignore')))
     for zc in ['radio_burst_count','flare_m_plus_mins','flare_m_prob','flare_x_prob','donki_cme_arrival_prob','donki_cme_max_speed','donki_enlil_kp_max']:
       if zc in combined.columns: combined[zc] = pd.to_numeric(combined[zc], errors='coerce').fillna(0.0)
+    combined['wind_rec_max_26_28'] = combined['wind_max'].shift(26).rolling(3, min_periods=1).max().fillna(combined['wind_27_days_ago'])
+    combined['newell_rec_max_26_28'] = combined['newell_mean'].shift(26).rolling(3, min_periods=1).max().fillna(combined['newell_mean'])
+    combined['kp_rec_max_53_55'] = combined['kp_max'].shift(53).rolling(3, min_periods=1).max().fillna(combined['kp_rec_max_26_28'])
+    combined['wind_rec_max_53_55'] = combined['wind_max'].shift(53).rolling(3, min_periods=1).max().fillna(combined['wind_rec_max_26_28'])
+    combined['flux_x_wind'] = combined['solar_flux'] * combined['wind_max'] / 1000.0
+    combined['flux_x_bz'] = combined['solar_flux'] * combined['bz_min'] / 100.0
     feat_only = [c for c in FEATURE_COLS if c in combined.columns]
     na_s = combined[feat_only].isna().sum().sort_values(ascending=False)
     high_na = [f'{k}({v/len(combined):.0%})' for k, v in na_s.items() if v / len(combined) > 0.40] or 'none'
