@@ -462,7 +462,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             b2.set_xticklabels([xl[i] for i in xt[::2]], rotation=35, ha="right")
             for r_i in range(norm_v.shape[0]):
                 for c_i in range(norm_v.shape[1]):
-                    b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}", ha="center", va="center", color="#0d1117" if norm_v[r_i, c_i] > 0.65 else "#f0f6fc", fontsize=6.5, fontweight="bold")
+                    b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}" if np.isfinite(norm_v[r_i, c_i]) else "0.0", ha="center", va="center", color="#0d1117" if norm_v[r_i, c_i] > 0.65 else "#f0f6fc", fontsize=6.5, fontweight="bold")
             b2.set_title("14-Day Driver Intensity (x95th Pct)", color="#f0f6fc", fontsize=10, fontweight="bold")
             fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03)
         plt.tight_layout()
