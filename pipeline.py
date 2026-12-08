@@ -507,6 +507,7 @@ def update_readme(latest, metrics, thr):
     txt = open(rd_path,encoding="utf-8").read()
     f_d = str(latest["forecast_date"])
     pr = float(latest["probability"])
+    g2 = float(latest.get("g2_probability", 0.0)); ekp = float(latest.get("expected_kp_max", 0.0))
     rk = str(latest["risk_level"])
     upd = str(latest.get("updated_utc", datetime.now(timezone.utc) .strftime("%Y-%m-%dT%H:%M:%SZ")))
     live_s = ""
@@ -519,7 +520,7 @@ def update_readme(latest, metrics, thr):
                 bn = brier_score_loss( v["actual_storm"],v["noaa_swpc_g1_prob"])
                 live_s = f"\n- **Live Head-to-Head ({len(v)}d Brier):** Model `{bm:.4f}` vs. NOAA SWPC `{bn:.4f}`"
         except Exception: pass
-    block = f"<!-- LIVE_FORECAST_START -->\n### Latest Operational Forecast (`{f_d}`)\n- **Storm Probability (`Kp >= 5.0`):** `{pr:.2%}` (**{rk}** | Alert Thr: `{thr:.1%}`)\n- **Expanding-Window OOF:** ROC-AUC `{metrics['roc_auc']:.3f}` | PR-AUC `{metrics['avg_precision']:.3f}` | BSS `{metrics['brier_skill_score']:+.3f}` | ECE `{metrics['ece']:.3f}`{live_s}\n- **Last Updated (UTC):** `{upd}`\n<!-- LIVE_FORECAST_END -->"
+    block = f"<!-- LIVE_FORECAST_START -->\n### Latest Operational Forecast (`{f_d}`)\n- **Storm Probability (`Kp >= 5.0`):** `{pr:.2%}` (**{rk}** | Alert Thr: `{thr:.1%}`) | **G2+:** `{g2:.2%}` | **Exp Kp:** `{ekp:.2f}`\n- **Expanding-Window OOF:** ROC-AUC `{metrics['roc_auc']:.3f}` | PR-AUC `{metrics['avg_precision']:.3f}` | BSS `{metrics['brier_skill_score']:+.3f}` | ECE `{metrics['ece']:.3f}`{live_s}\n- **Last Updated (UTC):** `{upd}`\n<!-- LIVE_FORECAST_END -->"
     s_t = "<!-- LIVE_FORECAST_START -->"
     e_t = "<!-- LIVE_FORECAST_END -->"
     if s_t in txt and e_t in txt:
@@ -531,11 +532,12 @@ def send_alerts(latest, thr):
     rk = str(latest["risk_level"])
     f_d = str(latest["forecast_date"])
     pr = float(latest["probability"])
+    g2 = float(latest.get("g2_probability", 0.0)); ekp = float(latest.get("expected_kp_max", 0.0))
     ng = latest.get("noaa_swpc_g1_prob",np.nan)
     nt = f" | NOAA G1+: {float(ng):.1%}" if pd.notna(ng) else ""
     trig = (pr>=thr) or (rk in ("MODERATE","HIGH"))
     ti = f"Space Weather Alert: {rk} Storm Risk ({pr:.1%}) for {f_d}"
-    bd = f"Forecast Date: {f_d} | Risk: {rk} | Ensemble Prob: {pr:.2%} (Thr: {thr:.1%}, Kp >= 5.0){nt}"
+    bd = f"Forecast Date: {f_d} | Risk: {rk} | Ensemble Prob: {pr:.2%} (Thr: {thr:.1%}, Kp >= 5.0) | G2+: {g2:.2%} | ExpKp: {ekp:.2f}{nt}"
     gh = os.environ.get("GITHUB_OUTPUT")
     if gh:
         with open(gh,"a") as f:
