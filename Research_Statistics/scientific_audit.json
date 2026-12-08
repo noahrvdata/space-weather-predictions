@@ -29,5 +29,22 @@
       "auc": 0.8001,
       "bss": 0.2139
     }
+  },
+  "baselines": {
+    "persistence_bss": -0.366,
+    "wind_bz_rule_bss": -0.4882,
+    "noaa_swpc_g1": null
+  },
+  "severity": {
+    "g1_5_to_5_9": {
+      "events": 100,
+      "mean_pred_prob": 0.2167,
+      "recall_at_thr": 0.41
+    },
+    "g2_plus_6_plus": {
+      "events": 46,
+      "mean_pred_prob": 0.3194,
+      "recall_at_thr": 0.6957
+    }
   }
 }

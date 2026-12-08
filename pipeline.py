@@ -601,6 +601,18 @@ def _eval_oof_cols(train_df, cols, return_cal=False):
         aud = {"validation": "causal_nested_5fold_gap1", "oof_rows": int(n), "roc_auc_ci95": a_ci, "pr_auc_ci95": p_ci, "bss_ci95": b_ci, "ece_ci95": e_ci, "persistence_bss": round(p_bss, 4), "regimes": reg}
         _LAST_AUDIT["summary"] = aud; json.dump(aud, open(os.path.join(STATS_DIR, "scientific_audit.json"), "w", encoding="utf-8"), indent=2)
         print(f"[AUDIT] Causal OOF (n={n}, gap=1): AUC CI={a_ci} | BSS CI={b_ci} | ECE CI={e_ci} | Pers BSS={p_bss:+.3f} | {reg}")
+        # G1_G2_EXTRAS_V1
+        w = pd.to_numeric(ev.get("wind_max", 0.0), errors="coerce").fillna(0.0).to_numpy()
+        b = pd.to_numeric(ev.get("bz_min", 0.0), errors="coerce").fillna(0.0).to_numpy()
+        rp = np.where((w >= 500.0) & (b <= -5.0), 0.65, np.where((w >= 450.0) | (b <= -5.0), 0.25, 0.05))
+        rbss = round(float(1.0 - brier_score_loss(y_val, rp) / bb), 4) if bb > 0 else 0.0
+        kv = pd.to_numeric(ev["kp_max"].shift(-1), errors="coerce").to_numpy() if "kp_max" in ev.columns else np.full(n, np.nan)
+        g1 = (kv >= 5.0) & (kv < 6.0); g2 = kv >= 6.0
+        sev = {k: {"events": int(np.sum(msk)), "mean_pred_prob": round(float(np.mean(vp[msk])), 4), "recall_at_thr": round(float(np.mean(vp[msk] >= 0.18)), 4)} for k, msk in (("g1_5_to_5_9", g1), ("g2_plus_6_plus", g2)) if int(np.sum(msk)) > 0}
+        aud["baselines"] = {"persistence_bss": round(p_bss, 4), "wind_bz_rule_bss": rbss, "noaa_swpc_g1": None}
+        aud["severity"] = sev
+        json.dump(aud, open(os.path.join(STATS_DIR, "scientific_audit.json"), "w"), indent=2)
+        print(f"[EXTRAS] Rule BSS={rbss:+.3f} | Sev={sev}")
     out = (y_val, vp, weights, brier, bss, auc_v, ap_v, ece_v)
     return (*out, cal_full) if return_cal else out
 
