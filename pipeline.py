@@ -293,7 +293,7 @@ def compute_ece(y_true, y_prob, n_bins=10):
 class DropEmpty(BaseEstimator, TransformerMixin):
     def fit(self, X, y=None):
         X = X if hasattr(X, 'columns') else pd.DataFrame(X)
-        self.cols_ = [c for c in X.columns if X[c].notna().sum() >= 10 and X[c].nunique(dropna=True) >= 2]
+        self.cols_ = [c for c in X.columns if pd.to_numeric(X[c], errors='coerce').notna().sum() >= 10 and pd.to_numeric(X[c], errors='coerce').nunique(dropna=True) >= 3]
         return self
     def transform(self, X):
         X = X if hasattr(X, 'columns') else pd.DataFrame(X)
