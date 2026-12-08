@@ -385,7 +385,8 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     ax_r.set_xlabel('False Positive Rate', color='#c9d1d9')
     ax_r.set_ylabel('True Positive Rate', color='#c9d1d9')
     ax_r.legend(loc='lower right', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
-    prob_true, prob_pred = calibration_curve(y_val, val_probs, n_bins=8, strategy='quantile')
+    n_b = min(8, max(2, len(np.unique(val_probs))))
+    prob_true, prob_pred = calibration_curve(y_val, val_probs, n_bins=n_b, strategy='uniform')
     ax_c.plot(prob_pred, prob_true, color='#3fb950', marker='o', linewidth=2, label=f'Calibrated Ensemble (ECE = {metrics["ece"]:.3f})')
     ax_c.plot([0, 1], [0, 1], color='#8b949e', linestyle='--', linewidth=1, label='Perfect Calibration')
     ax_c.set_title('Probability Reliability Curve', color='#f0f6fc', fontsize=10, fontweight='bold')
@@ -428,7 +429,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
     cols = [c for c in (active_cols or []) if c in df.columns]
     if X_fit is not None and y_fit is not None and len(cols) > 0:
         imp = SimpleImputer(strategy="median", keep_empty_features=True).fit(X_fit[cols])
-        et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=-1)
+        et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=1)
         et.fit(imp.transform(X_fit[cols]), np.asarray(y_fit, dtype=int))
         sc = pd.Series(et.feature_importances_, index=cols).sort_values().tail(15)
         fig2, (b1, b2) = plt.subplots(1, 2, figsize=(12.5, 5.2), gridspec_kw={"width_ratios": [1.15, 1]})
