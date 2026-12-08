@@ -680,6 +680,11 @@ def train_and_forecast(df, benchmarks=None):
         for bcol in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob"]: forecasts_all[bcol] = forecasts_all.groupby("forecast_date")[bcol].transform(lambda s: s.bfill().ffill())
         forecasts_all = forecasts_all.drop_duplicates(subset=["forecast_date"], keep="last")
     else: forecasts_all = cand
+    _ev30 = forecasts_all.dropna(subset=["actual_storm", "probability"]).tail(30)
+    metrics["live_30d_n"] = int(len(_ev30))
+    metrics["live_30d_brier"] = round(float(np.mean((_ev30["probability"].astype(float) - _ev30["actual_storm"].astype(float)) ** 2)), 6) if len(_ev30) > 0 else np.nan
+    metrics["live_30d_hit_rate"] = round(float(np.mean(_ev30["predicted_storm"].astype(int) == _ev30["actual_storm"].astype(int))), 4) if len(_ev30) > 0 else np.nan
+    print("[LIVE-30D] n=", metrics["live_30d_n"], "| Brier=", metrics["live_30d_brier"], "| HitRate=", metrics["live_30d_hit_rate"])
     forecasts_all.to_csv(FORECASTS_CSV, index=False); metrics_df = pd.concat([pd.read_csv(METRICS_CSV), pd.DataFrame([metrics])], ignore_index=True) if os.path.exists(METRICS_CSV) else pd.DataFrame([metrics]); metrics_df.to_csv(METRICS_CSV, index=False)
     with sqlite3.connect(DB_PATH) as conn: df.to_sql("daily_observations", conn, if_exists="replace", index=False); forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False); metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
     render_charts(df, forecasts_all, metrics, y_val, val_probs); render_extra_charts(df, metrics, y_val, val_probs, active_cols, X, y); latest = forecasts_all.iloc[-1]
