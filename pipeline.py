@@ -665,12 +665,16 @@ def train_and_forecast(df, benchmarks=None):
     best_t = float(np.clip(round(thresh[int(np.argmax(f1_scores))], 3), 0.10, 0.35)) if len(thresh) > 0 else 0.15
     metrics = {"run_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "train_rows": int(len(train_df)), "oof_rows": int(len(y_val)), "feature_count": int(len(active_cols)), "roc_auc": auc_s, "avg_precision": ap_s, "brier_score": brier, "brier_skill_score": bss, "ece": ece_s, "optimal_threshold": best_t, "blend_weights": str(weights)}
     recent_df = df.tail(30).copy(); _, (fh, fe, fl) = fit_fold_models(X, y, recent_df[active_cols]); probs = apply_platt_logit(cal_full, weights[0] * fh + weights[1] * fe + weights[2] * fl)
+    from sklearn.ensemble import HistGradientBoostingClassifier as _HGBC, HistGradientBoostingRegressor as _HGBR
+    _nkp = df["kp_max"].shift(-1).reindex(train_df.index); _km = _nkp.notna(); _Xs, _ykp = X.loc[_km], _nkp.loc[_km].astype(float)
+    g2_probs = np.minimum(probs, _HGBC(max_depth=4, learning_rate=0.05, max_iter=150, min_samples_leaf=20, random_state=42).fit(_Xs, (_ykp >= 6.0).astype(int)).predict_proba(recent_df[active_cols])[:, 1])
+    exp_kp = np.clip(_HGBR(max_depth=4, learning_rate=0.05, max_iter=150, min_samples_leaf=20, random_state=42).fit(_Xs, _ykp).predict(recent_df[active_cols]), 0.0, 9.0)
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"); risk_arr = np.where(probs >= 0.50, "HIGH", np.where(probs >= best_t, "MODERATE", "LOW"))
     noaa_kp_map, noaa_g1_map = benchmarks if benchmarks is not None else pull_noaa_benchmarks()
-    cand = pd.DataFrame({"forecast_date": recent_df["forecast_date"].values, "actual_storm": recent_df["storm"].values, "probability": np.round(probs, 6), "predicted_storm": (probs >= best_t).astype(int), "risk_level": risk_arr, "noaa_swpc_kp_forecast": [noaa_kp_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "noaa_swpc_g1_prob": [noaa_g1_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "updated_utc": now_utc})
+    cand = pd.DataFrame({"forecast_date": recent_df["forecast_date"].values, "actual_storm": recent_df["storm"].values, "probability": np.round(probs, 6), "g2_probability": np.round(g2_probs, 6), "expected_kp_max": np.round(exp_kp, 2), "predicted_storm": (probs >= best_t).astype(int), "risk_level": risk_arr, "noaa_swpc_kp_forecast": [noaa_kp_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "noaa_swpc_g1_prob": [noaa_g1_map.get(str(d), np.nan) for d in recent_df["forecast_date"].values], "updated_utc": now_utc})
     if os.path.exists(FORECASTS_CSV):
         td_u = datetime.now(timezone.utc).strftime("%Y-%m-%d"); prev = pd.read_csv(FORECASTS_CSV); prev.loc[prev["forecast_date"].astype(str) >= td_u, "actual_storm"] = np.nan; actual_map = df.dropna(subset=["storm"]).set_index("forecast_date")["storm"].to_dict(); prev["actual_storm"] = prev["forecast_date"].map(actual_map).fillna(prev["actual_storm"])
-        for col in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob"]:
+        for col in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob", "g2_probability", "expected_kp_max"]:
             if col not in prev.columns: prev[col] = np.nan
         existing_dates = set(prev["forecast_date"].astype(str)); forecasts_all = pd.concat([prev, cand[~cand["forecast_date"].astype(str).isin(existing_dates)], cand[cand["forecast_date"].astype(str) > td_u]], ignore_index=True).sort_values("forecast_date")
         for bcol in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob"]: forecasts_all[bcol] = forecasts_all.groupby("forecast_date")[bcol].transform(lambda s: s.bfill().ffill())
@@ -679,7 +683,7 @@ def train_and_forecast(df, benchmarks=None):
     forecasts_all.to_csv(FORECASTS_CSV, index=False); metrics_df = pd.concat([pd.read_csv(METRICS_CSV), pd.DataFrame([metrics])], ignore_index=True) if os.path.exists(METRICS_CSV) else pd.DataFrame([metrics]); metrics_df.to_csv(METRICS_CSV, index=False)
     with sqlite3.connect(DB_PATH) as conn: df.to_sql("daily_observations", conn, if_exists="replace", index=False); forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False); metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
     render_charts(df, forecasts_all, metrics, y_val, val_probs); render_extra_charts(df, metrics, y_val, val_probs, active_cols, X, y); latest = forecasts_all.iloc[-1]
-    print("Latest forecast:", latest["forecast_date"], round(float(latest["probability"]), 4), latest["risk_level"], "thr:", best_t, "weights:", weights)
+    print("Latest forecast:", latest["forecast_date"], round(float(latest["probability"]), 4), latest["risk_level"], "G2+:", round(float(latest.get("g2_probability", 0.0)), 4), "ExpKp:", round(float(latest.get("expected_kp_max", 0.0)), 2), "thr:", best_t, "weights:", weights)
     print("OOF AUC:", round(auc_s, 4), "PR-AUC:", round(ap_s, 4), "BSS:", round(bss, 4), "ECE:", round(ece_s, 4), "Platt:", (f"a={cal_full.coef_[0,0]:.3f},b={cal_full.intercept_[0]:+.3f}" if cal_full is not None else "raw"), "Active features:", len(active_cols))
     update_readme(latest, metrics, best_t); send_alerts(latest, best_t); return forecasts_all
 def sync_kaggle(forecasts_df):
