@@ -328,7 +328,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
         for spine in ax.spines.values(): spine.set_color('#30363d')
     probs_pct = merged['probability'] * 100.0
     mod_thr = float(metrics.get('optimal_threshold', 0.15)) * 100.0
-    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=4.5, linewidth=2, label='Ensemble Storm Prob (%)')
+    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=5.5, linewidth=2, label='Ensemble Storm Prob (%)')
     axes[0].fill_between(dates, probs_pct, color='#58a6ff', alpha=0.18)
     if 'noaa_swpc_g1_prob' in merged.columns and merged['noaa_swpc_g1_prob'].notna().any():
         axes[0].plot(dates, merged['noaa_swpc_g1_prob'] * 100.0, color='#79c0ff', linestyle=':', marker='d', markersize=4, linewidth=1.4, label='NOAA SWPC G1+ Prob (%)')
@@ -350,13 +350,13 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     axes[1].set_ylim(0, 9.5)
     axes[1].set_ylabel('Observed Kp Max', color='#c9d1d9')
     axes[1].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=2)
-    l1 = axes[2].plot(dates, merged['wind_max'], color='#a371f7', marker='o', markersize=3.5, linewidth=1.8, label='Prior-Day Max Wind (km/s)')
+    l1 = axes[2].plot(dates, merged['wind_max'], color='#a371f7', marker='o', markersize=4.5, linewidth=1.8, label='Prior-Day Max Wind (km/s)')
     axes[2].set_ylabel('Wind Speed (km/s)', color='#a371f7')
     axes[2].set_ylim(250, max(750.0, float(merged['wind_max'].dropna().max()) * 1.12) if merged['wind_max'].notna().any() else 800)
     ax2b = axes[2].twinx()
     ax2b.spines['top'].set_visible(False)
     ax2b.spines['right'].set_color('#ffa657')
-    l2 = ax2b.plot(dates, merged['bz_min'], color='#ffa657', linestyle='--', marker='s', markersize=3.5, linewidth=1.6, label='Prior-Day Min Bz (nT)')
+    l2 = ax2b.plot(dates, merged['bz_min'], color='#ffa657', linestyle='--', marker='s', markersize=4.5, linewidth=1.6, label='Prior-Day Min Bz (nT)')
     l3 = ax2b.axhline(-5.0, color='#f85149', linestyle=':', linewidth=1.2, label='Southward IMF Trigger (-5 nT)')
     ax2b.fill_between(dates, merged['bz_min'], -5.0, where=(merged['bz_min'] < -5.0), color='#f85149', alpha=0.22)
     bz_low = float(merged['bz_min'].dropna().min()) if merged['bz_min'].notna().any() else -10.0
@@ -369,7 +369,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     axes[2].xaxis.set_major_locator(loc)
     axes[2].xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
     for ax in axes[:2]: ax.label_outer()
-    plt.savefig(CHART_PNG, dpi=160, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
+    plt.savefig(CHART_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
     plt.close(fig)
     fig2, (ax_r, ax_c) = plt.subplots(1, 2, figsize=(11.5, 4.8))
     fig2.patch.set_facecolor('#0d1117')
@@ -394,7 +394,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     ax_c.set_ylabel('Observed Storm Frequency', color='#c9d1d9')
     ax_c.legend(loc='upper left', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
     plt.tight_layout()
-    plt.savefig(DIAG_PNG, dpi=160, bbox_inches='tight', pad_inches=0.25, facecolor=fig2.get_facecolor())
+    plt.savefig(DIAG_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig2.get_facecolor())
     plt.close(fig2)
     print('Saved operational and diagnostic charts:', CHART_PNG, DIAG_PNG)
 
@@ -423,6 +423,10 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
         a2.plot(th * 100.0, f1, color="#3fb950", lw=2)
         a2.axvline(thr * 100.0, color="#d29922", ls="--", lw=1.2)
         a2.axvline(50.0, color="#f85149", ls="--", lw=1.2)
+        if len(f1) > 0:
+            bi = int(np.nanargmax(f1))
+            a2.scatter([th[bi] * 100.0], [f1[bi]], color="#ffd33d", s=45, zorder=5, label=f"Best F1={f1[bi]:.2f} @ {th[bi]*100:.1f}%")
+            a2.legend(loc="upper right", frameon=False, labelcolor="#c9d1d9", fontsize=8.5)
         a2.set_title("F1 vs. Probability Threshold", color="#f0f6fc", fontsize=10, fontweight="bold")
         a2.set_xlabel("Threshold (%)", color="#c9d1d9"); a2.set_ylabel("F1 Score", color="#c9d1d9")
         a2.set_xlim(0, 80)
@@ -456,10 +460,13 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             xl = [str(x)[5:] for x in rec["date"]]
             b2.set_xticks(xt[::2])
             b2.set_xticklabels([xl[i] for i in xt[::2]], rotation=35, ha="right")
-            b2.set_title("14-Day Driver Intensity", color="#f0f6fc", fontsize=10, fontweight="bold")
+            for r_i in range(norm_v.shape[0]):
+                for c_i in range(norm_v.shape[1]):
+                    b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}", ha="center", va="center", color="#0d1117" if norm_v[r_i, c_i] > 0.65 else "#f0f6fc", fontsize=6.5, fontweight="bold")
+            b2.set_title("14-Day Driver Intensity (x95th Pct)", color="#f0f6fc", fontsize=10, fontweight="bold")
             fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03)
         plt.tight_layout()
-        plt.savefig(DRV_PNG, dpi=160, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
+        plt.savefig(DRV_PNG, dpi=200, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
         plt.close(fig2)
     print("Saved extra charts:", PR_PNG, DRV_PNG)
 
