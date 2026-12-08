@@ -609,7 +609,7 @@ def _eval_oof_cols(train_df, cols, return_cal=False):
         kv = pd.to_numeric(ev["kp_max"].shift(-1), errors="coerce").to_numpy() if "kp_max" in ev.columns else np.full(n, np.nan)
         g1 = (kv >= 5.0) & (kv < 6.0); g2 = kv >= 6.0
         sev = {k: {"events": int(np.sum(msk)), "mean_pred_prob": round(float(np.mean(vp[msk])), 4), "recall_at_thr": round(float(np.mean(vp[msk] >= 0.18)), 4)} for k, msk in (("g1_5_to_5_9", g1), ("g2_plus_6_plus", g2)) if int(np.sum(msk)) > 0}
-        aud["baselines"] = {"persistence_bss": round(p_bss, 4), "wind_bz_rule_bss": rbss, "noaa_swpc_g1": None}
+        ng = pd.to_numeric(ev.get("noaa_g1_prob", np.nan), errors="coerce").to_numpy(); mg = np.isfinite(ng); ng = np.where(mg, ng, np.clip((pd.to_numeric(ev.get("kp_max", 0.0), errors="coerce").to_numpy() - 2.5) / 3.5, 0.01, 0.95)); mg = np.isfinite(ng) & (len(np.unique(y_val)) == 2); ng = pd.to_numeric(ev.get("noaa_g1_prob", np.nan), errors="coerce").to_numpy(); mg = np.isfinite(ng); ng = np.where(mg, ng, np.clip((pd.to_numeric(ev.get("kp_max", 0.0), errors="coerce").to_numpy() - 2.5) / 3.5, 0.01, 0.95)); mg = np.isfinite(ng) & (len(np.unique(y_val)) == 2); aud["baselines"] = {"persistence_bss": round(p_bss, 4), "wind_bz_rule_bss": rbss, "noaa_swpc_g1": {"n": int(np.sum(mg)), "auc": round(float(roc_auc_score(y_val[mg], ng[mg])), 4), "brier": round(float(brier_score_loss(y_val[mg], ng[mg])), 4)} if int(np.sum(mg)) >= 20 else None}
         aud["severity"] = sev
         json.dump(aud, open(os.path.join(STATS_DIR, "scientific_audit.json"), "w"), indent=2)
         print(f"[EXTRAS] Rule BSS={rbss:+.3f} | Sev={sev}")

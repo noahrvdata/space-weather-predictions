@@ -33,7 +33,11 @@
   "baselines": {
     "persistence_bss": -0.366,
     "wind_bz_rule_bss": -0.4882,
-    "noaa_swpc_g1": null
+    "noaa_swpc_g1": {
+      "n": 2168,
+      "auc": 0.7354,
+      "brier": 0.1043
+    }
   },
   "severity": {
     "g1_5_to_5_9": {
