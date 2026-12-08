@@ -1,5 +1,5 @@
 {
-  "checked_utc": "2026-12-07T23:03:36Z",
+  "checked_utc": "2026-12-08T23:09:33Z",
   "avail": {
     "omni_rtsw_physics": 1,
     "gfz_hp30": 1,
@@ -79,9 +79,12 @@
     "dst_min_2d",
     "flare_m_prob",
     "flare_x_prob",
-    "imf_sigma_b_mean",
-    "alfven_mach_min",
-    "alfven_mach_mean",
+    "wind_rec_max_26_28",
+    "newell_rec_max_26_28",
+    "kp_rec_max_53_55",
+    "wind_rec_max_53_55",
+    "flux_x_wind",
+    "flux_x_bz",
     "hp30_max",
     "hp30_last_3h_max",
     "hp30_ramp_6h",
@@ -91,25 +94,25 @@
   ],
   "report": {
     "omni_rtsw_physics": {
-      "status": "KEPT",
-      "auc": 0.7803,
-      "pr_auc": 0.3271,
-      "bss": 0.1343,
-      "ece": 0.0242
+      "status": "DROPPED",
+      "auc": 0.7779,
+      "pr_auc": 0.3266,
+      "bss": 0.1478,
+      "ece": 0.0111
     },
     "gfz_hp30": {
       "status": "KEPT",
-      "auc": 0.7917,
-      "pr_auc": 0.3563,
-      "bss": 0.1506,
-      "ece": 0.026
+      "auc": 0.7999,
+      "pr_auc": 0.3686,
+      "bss": 0.1726,
+      "ece": 0.0102
     },
     "nasa_donki": {
       "status": "KEPT",
-      "auc": 0.8079,
-      "pr_auc": 0.3793,
-      "bss": 0.1664,
-      "ece": 0.0265
+      "auc": 0.8292,
+      "pr_auc": 0.3976,
+      "bss": 0.1901,
+      "ece": 0.0144
     }
   }
 }

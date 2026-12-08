@@ -637,7 +637,7 @@ def select_gated_features(train_df):
     if os.path.exists(gate_p):
         try:
             cfg = json.load(open(gate_p, "r", encoding="utf-8")); age_d = (pd.Timestamp.now(tz="UTC") - pd.to_datetime(cfg.get("checked_utc"), utc=True)).total_seconds() / 86400.0
-            if age_d < 30.0 and cfg.get("avail") == avail and all(c in train_df.columns for c in cfg.get("active_cols", [])): return cfg["active_cols"]
+            if age_d < 30.0 and cfg.get("avail") == avail and set(base_cols).issubset(set(cfg.get("active_cols", []))) and all(c in train_df.columns for c in cfg.get("active_cols", [])): return cfg["active_cols"]
         except Exception: pass
     _, _, _, _, b_bss, b_auc, b_ap, b_ece = _eval_oof_cols(train_df, base_cols)
     print(f"[GATE] Baseline ({len(base_cols)}f): AUC={b_auc:.4f} PR-AUC={b_ap:.4f} BSS={b_bss:+.4f} ECE={b_ece:.4f}")
