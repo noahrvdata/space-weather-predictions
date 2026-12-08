@@ -317,7 +317,7 @@ def optimize_blend_weights(y_true, p_list):
 def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     obs_aligned = df[['forecast_date', 'wind_max', 'bz_min', 'dst_min']].drop_duplicates(subset=['forecast_date'], keep='last').copy()
     obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
-    merged = forecasts_all.sort_values('forecast_date').tail(30).merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
+    _end = pd.to_datetime(forecasts_all['forecast_date']).max(); _cal = pd.DataFrame({'forecast_date': pd.date_range(_end - pd.Timedelta(days=29), _end, freq='D').strftime('%Y-%m-%d')}); merged = _cal.merge(forecasts_all.drop_duplicates('forecast_date', keep='last'), on='forecast_date', how='left').merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
     dates = pd.to_datetime(merged['forecast_date'])
     fig, axes = plt.subplots(3, 1, figsize=(12.8, 10.6), sharex=True, gridspec_kw={'hspace': 0.46})
     fig.patch.set_facecolor('#0d1117')
@@ -338,7 +338,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     if not storm_hits.empty:
         axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=135, zorder=5, label='Verified Storm (Kp >= 5)')
     axes[0].set_ylim(0, min(105.0, max(62.0, float(probs_pct.max()) * 1.15))); axes[0].set_yticks([0, 20, 40, 60, 80, 100])
-    latest = merged.iloc[-1]
+    latest = merged.dropna(subset=['probability']).iloc[-1]
     sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}]  |  OOF AUC: {metrics['roc_auc']:.3f}  |  PR-AUC: {metrics['avg_precision']:.3f}  |  BSS: {metrics['brier_skill_score']:+.3f}  |  ECE: {metrics['ece']:.3f}"
     axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=26)
     axes[0].set_ylabel('Storm Prob (%)', color='#c9d1d9'); axes[0].text(0.99, 0.94, 'Target: Next-Day Kp >= 5.0 (G1+)', transform=axes[0].transAxes, ha='right', va='top', color='#8b949e', fontsize=8)
@@ -392,7 +392,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     ax_c.set_title('Probability Reliability Curve', color='#f0f6fc', fontsize=10, fontweight='bold')
     ax_c.set_xlabel('Mean Predicted Storm Probability (%)', color='#c9d1d9'); ax_c.set_xlim(0, 100)
     ax_c.set_ylabel('Observed Storm Frequency (%)', color='#c9d1d9'); ax_c.set_ylim(0, 100)
-    ax_c.legend(loc='upper left', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
+    ax_c.legend(loc='lower right', frameon=False, labelcolor='#c9d1d9', fontsize=8.2)
     plt.tight_layout()
     fig2.text(0.5, 0.01, 'What this shows: Out-of-fold validation (Kp>=5.0). Left: storm vs. quiet separation (higher ROC-AUC = stronger ranking).\nRight: calibration accuracy; points near diagonal mean predicted % matches actual storm rate (lower ECE better; BSS>0 beats climatology).', ha='center', va='bottom', color='#8b949e', fontsize=8.2); fig2.subplots_adjust(bottom=0.22); fig2.savefig(DIAG_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig2.get_facecolor())
     plt.close(fig2)
