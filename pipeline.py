@@ -648,6 +648,8 @@ def select_gated_features(train_df):
 
 def train_and_forecast(df, benchmarks=None):
     train_df = df.dropna(subset=CORE_FEATURES + ["storm"]).copy(); active_cols = select_gated_features(train_df)
+    active_cols = [c for c in active_cols if c in train_df.columns and int(train_df[c].notna().sum()) >= 180]
+    print(f'[GATE-COV] Active cols (>=180 non-null): {len(active_cols)} / {len(FEATURE_COLS)}')
     X, y = train_df[active_cols], train_df["storm"].astype(int)
     y_val, val_probs, weights, brier, bss, auc_s, ap_s, ece_s, cal_full = _eval_oof_cols(train_df, active_cols, return_cal=True)
     prec, rec, thresh = precision_recall_curve(y_val, val_probs); f1_scores = np.where((prec[:-1] + rec[:-1]) > 0, 2 * prec[:-1] * rec[:-1] / (prec[:-1] + rec[:-1]), 0.0)
