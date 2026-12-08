@@ -319,7 +319,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
     merged = forecasts_all.sort_values('forecast_date').tail(30).merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
     dates = pd.to_datetime(merged['forecast_date'])
-    fig, axes = plt.subplots(3, 1, figsize=(12.5, 9.5), sharex=True, gridspec_kw={'hspace': 0.28})
+    fig, axes = plt.subplots(3, 1, figsize=(12.8, 10.6), sharex=True, gridspec_kw={'hspace': 0.46})
     fig.patch.set_facecolor('#0d1117')
     for ax in axes:
         ax.set_facecolor('#161b22')
@@ -341,17 +341,17 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     latest = merged.iloc[-1]
     sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}]  |  OOF AUC: {metrics['roc_auc']:.3f}  |  PR-AUC: {metrics['avg_precision']:.3f}  |  BSS: {metrics['brier_skill_score']:+.3f}  |  ECE: {metrics['ece']:.3f}"
     axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=26)
-    axes[0].set_ylabel('Storm Prob (%)', color='#c9d1d9')
+    axes[0].set_ylabel('Storm Prob (%)', color='#c9d1d9'); axes[0].text(0.99, 0.94, 'Target: Next-Day Kp >= 5.0 (G1+)', transform=axes[0].transAxes, ha='right', va='top', color='#8b949e', fontsize=8)
     axes[0].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=5)
     valid_kp = merged[merged['kp_max'].notna()]
     bar_colors = ['#f85149' if k >= 5.0 else '#3fb950' for k in valid_kp['kp_max']]
     axes[1].bar(pd.to_datetime(valid_kp['forecast_date']), valid_kp['kp_max'], color=bar_colors, alpha=0.88, width=0.62, label='Observed Daily Max Kp')
     axes[1].axhline(5.0, color='#f85149', linestyle='--', linewidth=1, label='G1 Storm Threshold (Kp 5.0)')
     axes[1].set_ylim(0, 9.5)
-    axes[1].set_ylabel('Observed Kp Max', color='#c9d1d9')
+    axes[1].set_ylabel('Observed Kp Max (0-9)', color='#c9d1d9'); axes[1].set_title('Observed Daily Max Planetary K-Index (Kp, 0-9 Scale)', color='#f0f6fc', fontsize=9.2, fontweight='bold', loc='left', pad=20)
     axes[1].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=2)
     l1 = axes[2].plot(dates, merged['wind_max'], color='#a371f7', marker='o', markersize=4.5, linewidth=1.8, label='Prior-Day Max Wind (km/s)')
-    axes[2].set_ylabel('Wind Speed (km/s)', color='#a371f7')
+    axes[2].set_ylabel('Max Wind Speed (km/s)', color='#a371f7'); axes[2].set_xlabel('Forecast Target Date (UTC)', color='#c9d1d9'); axes[2].set_title('Prior-Day Solar Wind Speed (km/s) & Min IMF Bz (nT)', color='#f0f6fc', fontsize=9.2, fontweight='bold', loc='left', pad=20)
     axes[2].set_ylim(250, max(750.0, float(merged['wind_max'].dropna().max()) * 1.12) if merged['wind_max'].notna().any() else 800)
     ax2b = axes[2].twinx()
     ax2b.spines['top'].set_visible(False)
@@ -361,7 +361,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     ax2b.fill_between(dates, merged['bz_min'], -5.0, where=(merged['bz_min'] < -5.0), color='#f85149', alpha=0.22)
     bz_low = float(merged['bz_min'].dropna().min()) if merged['bz_min'].notna().any() else -10.0
     ax2b.set_ylim(min(-12.0, bz_low * 1.2), 10.0)
-    ax2b.set_ylabel('Min IMF Bz (nT)', color='#ffa657')
+    ax2b.set_ylabel('Min IMF Bz (nT, <0=South)', color='#ffa657')
     ax2b.tick_params(colors='#ffa657', labelsize=8.5)
     lines = l1 + l2 + [l3]
     axes[2].legend(lines, [ln.get_label() for ln in lines], loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=3)
@@ -369,9 +369,9 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     axes[2].xaxis.set_major_locator(loc)
     axes[2].xaxis.set_major_formatter(mdates.ConciseDateFormatter(loc))
     for ax in axes[:2]: ax.label_outer()
-    plt.savefig(CHART_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
+    fig.text(0.5, 0.01, f'What this shows: Daily ensemble G1+ storm odds (Kp>=5.0), observed Kp (0-9), and prior-day wind (km/s) & Bz (nT).\nBands: LOW (<{mod_thr:.1f}%), MODERATE ({mod_thr:.1f}%-49.9%), HIGH (>=50%). Wind >500 km/s + Bz <-5 nT raises risk.', ha='center', va='bottom', color='#8b949e', fontsize=8.2); fig.subplots_adjust(bottom=0.11); fig.savefig(CHART_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
     plt.close(fig)
-    fig2, (ax_r, ax_c) = plt.subplots(1, 2, figsize=(11.5, 4.8))
+    fig2, (ax_r, ax_c) = plt.subplots(1, 2, figsize=(12.2, 5.6))
     fig2.patch.set_facecolor('#0d1117')
     for ax in (ax_r, ax_c):
         ax.set_facecolor('#161b22')
@@ -382,19 +382,19 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     ax_r.plot(fpr, tpr, color='#58a6ff', linewidth=2, label=f'OOF ROC Curve (AUC = {metrics["roc_auc"]:.3f})')
     ax_r.plot([0, 1], [0, 1], color='#8b949e', linestyle='--', linewidth=1, label='Random Baseline')
     ax_r.set_title('Expanding-Window OOF ROC Discrimination', color='#f0f6fc', fontsize=10, fontweight='bold')
-    ax_r.set_xlabel('False Positive Rate', color='#c9d1d9')
-    ax_r.set_ylabel('True Positive Rate', color='#c9d1d9')
+    ax_r.set_xlabel('False Positive Rate (0-1, unitless)', color='#c9d1d9')
+    ax_r.set_ylabel('True Positive Rate / Recall (0-1)', color='#c9d1d9')
     ax_r.legend(loc='lower right', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
     n_b = min(8, max(2, len(np.unique(val_probs))))
     prob_true, prob_pred = calibration_curve(y_val, val_probs, n_bins=n_b, strategy='uniform')
-    ax_c.plot(prob_pred, prob_true, color='#3fb950', marker='o', linewidth=2, label=f'Calibrated Ensemble (ECE = {metrics["ece"]:.3f})')
-    ax_c.plot([0, 1], [0, 1], color='#8b949e', linestyle='--', linewidth=1, label='Perfect Calibration')
+    ax_c.plot(prob_pred * 100.0, prob_true * 100.0, color='#3fb950', marker='o', linewidth=2, label=f'Calibrated Ensemble (ECE={metrics["ece"]:.3f}, BSS={metrics["brier_skill_score"]:+.3f})')
+    ax_c.plot([0, 100], [0, 100], color='#8b949e', linestyle='--', linewidth=1, label='Perfect Calibration (y=x)')
     ax_c.set_title('Probability Reliability Curve', color='#f0f6fc', fontsize=10, fontweight='bold')
-    ax_c.set_xlabel('Predicted Storm Probability', color='#c9d1d9')
-    ax_c.set_ylabel('Observed Storm Frequency', color='#c9d1d9')
+    ax_c.set_xlabel('Mean Predicted Storm Probability (%)', color='#c9d1d9'); ax_c.set_xlim(0, 100)
+    ax_c.set_ylabel('Observed Storm Frequency (%)', color='#c9d1d9'); ax_c.set_ylim(0, 100)
     ax_c.legend(loc='upper left', frameon=False, labelcolor='#c9d1d9', fontsize=8.5)
     plt.tight_layout()
-    plt.savefig(DIAG_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig2.get_facecolor())
+    fig2.text(0.5, 0.01, 'What this shows: Out-of-fold validation (Kp>=5.0). Left: storm vs. quiet separation (higher ROC-AUC = stronger ranking).\nRight: calibration accuracy; points near diagonal mean predicted % matches actual storm rate (lower ECE better; BSS>0 beats climatology).', ha='center', va='bottom', color='#8b949e', fontsize=8.2); fig2.subplots_adjust(bottom=0.22); fig2.savefig(DIAG_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig2.get_facecolor())
     plt.close(fig2)
     print('Saved operational and diagnostic charts:', CHART_PNG, DIAG_PNG)
 
@@ -406,7 +406,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
     dn = pr[:-1] + rc[:-1]
     f1 = np.where(dn > 0, 2 * pr[:-1] * rc[:-1] / dn, 0.0)
     thr = float(metrics.get("optimal_threshold", 0.15))
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(11.8, 4.8))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(12.2, 5.6))
     fig.patch.set_facecolor("#0d1117")
     for ax in (a1, a2):
         ax.set_facecolor("#161b22")
@@ -414,24 +414,24 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
         ax.grid(True, ls=":", alpha=0.22, color="#8b949e")
         for sp in ax.spines.values(): sp.set_color("#30363d")
     pa = metrics.get("avg_precision", 0.0)
-    a1.plot(rc, pr, color="#58a6ff", lw=2, label=f"PR-AUC = {pa:.3f}")
+    a1.plot(rc * 100.0, pr * 100.0, color="#58a6ff", lw=2, label=f"PR-AUC = {pa:.3f}"); a1.axhline(float(yt.mean()) * 100.0, color="#8b949e", ls="--", lw=1, label=f"Base Rate ({yt.mean()*100:.1f}%)")
     a1.set_title("Precision-Recall Curve (Kp >= 5.0)", color="#f0f6fc", fontsize=10, fontweight="bold")
-    a1.set_xlabel("Recall", color="#c9d1d9"); a1.set_ylabel("Precision", color="#c9d1d9")
-    a1.set_xlim(0, 1); a1.set_ylim(0, 1)
+    a1.set_xlabel("Recall / Storms Caught (%)", color="#c9d1d9"); a1.set_ylabel("Precision / True-Alarm Rate (%)", color="#c9d1d9")
+    a1.set_xlim(0, 100); a1.set_ylim(0, 100)
     a1.legend(loc="upper right", frameon=False, labelcolor="#c9d1d9", fontsize=8.5)
     if len(th) > 0:
         a2.plot(th * 100.0, f1, color="#3fb950", lw=2)
-        a2.axvline(thr * 100.0, color="#d29922", ls="--", lw=1.2)
-        a2.axvline(50.0, color="#f85149", ls="--", lw=1.2)
+        a2.axvline(thr * 100.0, color="#d29922", ls="--", lw=1.2, label=f"Alert Thr ({thr*100:.1f}%)")
+        a2.axvline(50.0, color="#f85149", ls="--", lw=1.2, label="High Risk (50%)")
         if len(f1) > 0:
             bi = int(np.nanargmax(f1))
             a2.scatter([th[bi] * 100.0], [f1[bi]], color="#ffd33d", s=45, zorder=5, label=f"Best F1={f1[bi]:.2f} @ {th[bi]*100:.1f}%")
             a2.legend(loc="upper right", frameon=False, labelcolor="#c9d1d9", fontsize=8.5)
         a2.set_title("F1 vs. Probability Threshold", color="#f0f6fc", fontsize=10, fontweight="bold")
-        a2.set_xlabel("Threshold (%)", color="#c9d1d9"); a2.set_ylabel("F1 Score", color="#c9d1d9")
+        a2.set_xlabel("Alert Probability Cutoff (%)", color="#c9d1d9"); a2.set_ylabel("F1 Score (0-1, unitless)", color="#c9d1d9")
         a2.set_xlim(0, 80)
     fig.tight_layout()
-    fig.savefig(PR_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
+    fig.text(0.5, 0.01, "What this shows: Left compares storms caught (Recall %) vs. true-alarm rate (Precision %) against base rate.\nRight plots F1 (0-1) across cutoffs (%): gold = active MODERATE alert cutoff, red = HIGH risk (>=50%).", ha="center", va="bottom", color="#8b949e", fontsize=8.2); fig.subplots_adjust(bottom=0.22); fig.savefig(PR_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
     plt.close(fig)
     cols = [c for c in (active_cols or []) if c in df.columns]
     if X_fit is not None and y_fit is not None and len(cols) > 0:
@@ -439,15 +439,15 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
         et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=1)
         et.fit(imp.transform(X_fit[cols]), np.asarray(y_fit, dtype=int))
         sc = pd.Series(et.feature_importances_, index=cols).sort_values().tail(15)
-        fig2, (b1, b2) = plt.subplots(1, 2, figsize=(12.5, 5.2), gridspec_kw={"width_ratios": [1.15, 1]})
+        fig2, (b1, b2) = plt.subplots(1, 2, figsize=(13.4, 6.2), gridspec_kw={"width_ratios": [1.2, 1]})
         fig2.patch.set_facecolor("#0d1117")
         for ax in (b1, b2):
             ax.set_facecolor("#161b22")
             ax.tick_params(colors="#c9d1d9", labelsize=8.5)
             for sp in ax.spines.values(): sp.set_color("#30363d")
         b1.grid(True, ls=":", alpha=0.22, color="#8b949e")
-        b1.barh(sc.index, sc.values, color="#58a6ff")
-        b1.set_title("Top 15 Active Drivers", color="#f0f6fc", fontsize=10, fontweight="bold")
+        b1.barh([c + ' [' + next((u for k,u in (('wind','km/s'),('bz','nT'),('bt','nT'),('dst','nT'),('kp','0-9'),('hp30','0-9'),('f107','sfu'),('xray','W/m2'),('proton','pfu'),('electron','efu'),('aurora','GW'),('dens','p/cm3'),('prob','%'),('cme','km/s')) if k in c.lower()), 'idx') + ']' for c in sc.index], sc.values * 100.0, color='#58a6ff'); b1.set_xlabel('Split Importance (% of Total)', color='#c9d1d9')
+        b1.set_title("Top 15 Active Drivers (with Units)", color="#f0f6fc", fontsize=10, fontweight="bold")
         hm_c = ["kp_max", "wind_max", "bz_min", "hp30_max"]
         hm_c = [c for c in hm_c if c in df.columns]
         rec = df.sort_values("date").tail(14).copy()
@@ -458,7 +458,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             norm_v = (raw_m / q95).clip(0.0, 1.5).to_numpy().T
             im = b2.imshow(norm_v, aspect="auto", cmap="YlOrRd", vmin=0.0, vmax=1.2)
             b2.set_yticks(range(len(hm_c)))
-            b2.set_yticklabels(hm_c)
+            b2.set_yticklabels([{'kp_max':'Max Kp (0-9)','wind_max':'Max Wind (km/s)','bz_min':'South Bz (-nT)','hp30_max':'Max Hp30 (0-9)'}.get(c, c) for c in hm_c]); b2.set_xlabel('Date (MM-DD, UTC)', color='#c9d1d9')
             xt = list(range(len(rec)))
             xl = [str(x)[5:] for x in rec["date"]]
             b2.set_xticks(xt[::2])
@@ -467,9 +467,9 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
                 for c_i in range(norm_v.shape[1]):
                     b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}" if np.isfinite(norm_v[r_i, c_i]) else "0.0", ha="center", va="center", color="#0d1117" if norm_v[r_i, c_i] > 0.65 else "#f0f6fc", fontsize=6.5, fontweight="bold")
             b2.set_title("14-Day Driver Intensity (x95th Pct)", color="#f0f6fc", fontsize=10, fontweight="bold")
-            fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03)
+            cb = fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03); cb.set_label('Intensity (x 95th Pct)', color='#c9d1d9', fontsize=8.5); cb.ax.tick_params(colors='#c9d1d9', labelsize=8)
         plt.tight_layout()
-        plt.savefig(DRV_PNG, dpi=200, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
+        fig2.text(0.5, 0.01, 'What this shows: Left ranks the 15 strongest features by ExtraTrees importance (%) with physical units.\nRight shows 14-day driver intensity scaled to each driver 95th pct (1.0 = top 5%; South Bz inverted to +nT).', ha='center', va='bottom', color='#8b949e', fontsize=8.2); fig2.subplots_adjust(bottom=0.19); fig2.savefig(DRV_PNG, dpi=200, bbox_inches="tight", pad_inches=0.25, facecolor=fig2.get_facecolor())
         plt.close(fig2)
     print("Saved extra charts:", PR_PNG, DRV_PNG)
 
