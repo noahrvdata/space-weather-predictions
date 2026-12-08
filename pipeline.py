@@ -337,7 +337,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
     storm_hits = merged[merged['actual_storm'] == 1.0]
     if not storm_hits.empty:
         axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=135, zorder=5, label='Verified Storm (Kp >= 5)')
-    axes[0].set_ylim(0, max(62.0, float(probs_pct.max()) * 1.25))
+    axes[0].set_ylim(0, min(105.0, max(62.0, float(probs_pct.max()) * 1.15))); axes[0].set_yticks([0, 20, 40, 60, 80, 100])
     latest = merged.iloc[-1]
     sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}]  |  OOF AUC: {metrics['roc_auc']:.3f}  |  PR-AUC: {metrics['avg_precision']:.3f}  |  BSS: {metrics['brier_skill_score']:+.3f}  |  ECE: {metrics['ece']:.3f}"
     axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=26)
@@ -457,7 +457,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             ax.tick_params(colors="#c9d1d9", labelsize=8.5)
             for sp in ax.spines.values(): sp.set_color("#30363d")
         b1.grid(True, ls=":", alpha=0.22, color="#8b949e")
-        b1.barh([c + ' [' + next((u for k,u in (('wind','km/s'),('bz','nT'),('bt','nT'),('dst','nT'),('kp','0-9'),('hp30','0-9'),('f107','sfu'),('xray','W/m2'),('proton','pfu'),('electron','efu'),('aurora','GW'),('dens','p/cm3'),('prob','%'),('cme','km/s')) if k in c.lower()), 'idx') + ']' for c in sc.index], sc.values, color='#58a6ff'); b1.set_xlabel(imp_lbl, color='#c9d1d9')
+        b1.barh([c + ' [' + next((u for k,u in (('frac','0-1'),('mins','min'),('hours','h'),('days','days'),('pressure','nPa'),('electric','mV/m'),('prob','%'),('speed','km/s'),('wind','km/s'),('bz','nT'),('bt','nT'),('dst','nT'),('kp','0-9'),('hp30','0-9'),('f107','sfu'),('flux','sfu'),('xray','W/m2'),('proton','pfu'),('electron','efu'),('aurora','GW'),('dens','p/cm3'),('cme','km/s')) if k in c.lower()), 'idx') + ']' for c in sc.index], sc.values, color='#58a6ff'); b1.set_xlabel(imp_lbl, color='#c9d1d9')
         b1.set_title("Top 15 Ensemble Drivers (Out-of-Sample)", color="#f0f6fc", fontsize=10, fontweight="bold")
         hm_c = ["kp_max", "wind_max", "bz_min", "hp30_max"]
         hm_c = [c for c in hm_c if c in df.columns]
@@ -476,7 +476,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             b2.set_xticklabels([xl[i] for i in xt[::2]], rotation=35, ha="right")
             for r_i in range(norm_v.shape[0]):
                 for c_i in range(norm_v.shape[1]):
-                    b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}" if np.isfinite(norm_v[r_i, c_i]) else "0.0", ha="center", va="center", color="#0d1117" if norm_v[r_i, c_i] > 0.65 else "#f0f6fc", fontsize=6.5, fontweight="bold")
+                    b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}" if np.isfinite(norm_v[r_i, c_i]) else "N/A", ha="center", va="center", color="#0d1117" if (np.isfinite(norm_v[r_i, c_i]) and norm_v[r_i, c_i] > 0.65) else "#f0f6fc", fontsize=6.5, fontweight="bold")
             b2.set_title("14-Day Intensity (x All-Time 95th Pct)", color="#f0f6fc", fontsize=10, fontweight="bold")
             cb = fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03); cb.set_label('Intensity (x 95th Pct)', color='#c9d1d9', fontsize=8.5); cb.ax.tick_params(colors='#c9d1d9', labelsize=8)
         plt.tight_layout()
