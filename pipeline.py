@@ -430,6 +430,9 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
         a2.set_title("F1 vs. Probability Threshold", color="#f0f6fc", fontsize=10, fontweight="bold")
         a2.set_xlabel("Threshold (%)", color="#c9d1d9"); a2.set_ylabel("F1 Score", color="#c9d1d9")
         a2.set_xlim(0, 80)
+    fig.tight_layout()
+    fig.savefig(PR_PNG, dpi=200, bbox_inches='tight', pad_inches=0.25, facecolor=fig.get_facecolor())
+    plt.close(fig)
     cols = [c for c in (active_cols or []) if c in df.columns]
     if X_fit is not None and y_fit is not None and len(cols) > 0:
         imp = SimpleImputer(strategy="median", keep_empty_features=True).fit(X_fit[cols])
