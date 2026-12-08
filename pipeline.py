@@ -294,6 +294,8 @@ def update_dataset():
     high_na = [f'{k}({v/len(combined):.0%})' for k, v in na_s.items() if v / len(combined) > 0.40] or 'none'
     top_s = ', '.join(f'{k}:{int(v)}' for k, v in na_s.head(5).items() if v > 0) or 'none'
     print(f'[NaN AUDIT] Feature NaNs: {int(na_s.sum())} | Top: {top_s} | >40% NaN: {high_na}')
+    stale = [c for c in ['wind_max','bz_min'] if c in combined.columns and len(combined) >= 3 and combined[c].tail(3).nunique(dropna=False) == 1]
+    if stale: print(f'[STALE FEED] 3+ identical recent days in: {stale}')
     combined.to_csv(DATASET_CSV, index=False)
     return combined, (kp_map, g1_map)
 def compute_ece(y_true, y_prob, n_bins=10):
@@ -655,8 +657,8 @@ def select_gated_features(train_df):
 
 def train_and_forecast(df, benchmarks=None):
     train_df = df.dropna(subset=CORE_FEATURES + ["storm"]).copy(); active_cols = select_gated_features(train_df)
-    active_cols = [c for c in active_cols if c in train_df.columns and int(train_df[c].notna().sum()) >= 180]
-    print(f'[GATE-COV] Active cols (>=180 non-null): {len(active_cols)} / {len(FEATURE_COLS)}')
+    active_cols = [c for c in active_cols if c in train_df.columns and int(train_df[c].notna().sum()) >= 180 and int((train_df[c].notna() & (train_df['storm'] == 1)).sum()) >= 15]
+    print(f'[GATE-COV] Active cols (>=180 non-null, >=15 storms): {len(active_cols)} / {len(FEATURE_COLS)}')
     X, y = train_df[active_cols], train_df["storm"].astype(int)
     y_val, val_probs, weights, brier, bss, auc_s, ap_s, ece_s, cal_full = _eval_oof_cols(train_df, active_cols, return_cal=True)
     prec, rec, thresh = precision_recall_curve(y_val, val_probs); f1_scores = np.where((prec[:-1] + rec[:-1]) > 0, 2 * prec[:-1] * rec[:-1] / (prec[:-1] + rec[:-1]), 0.0)
