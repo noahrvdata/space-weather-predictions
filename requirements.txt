@@ -5,3 +5,5 @@ scikit-learn
 matplotlib
 requests
 kaggle
+
+six>=1.16.0
