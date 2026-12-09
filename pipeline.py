@@ -401,10 +401,12 @@ def optimize_blend_weights(y_true, p_list):
     res = minimize(loss, np.array([0.34, 0.33, 0.33]), bounds=[(0.01, 1.0), (0.01, 1.0), (0.01, 1.0)])
     w = res.x / np.sum(res.x)
     return tuple(float(round(x, 4)) for x in w)
-def render_charts(df, forecasts_all, metrics, y_val, val_probs):
+def render_charts(df, forecasts_all, metrics, y_val, val_probs, oof_series=None):
     obs_aligned = df[['forecast_date', 'wind_max', 'bz_min', 'dst_min']].drop_duplicates(subset=['forecast_date'], keep='last').copy()
     obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
     _end = pd.to_datetime(forecasts_all['forecast_date']).max(); _cal = pd.DataFrame({'forecast_date': pd.date_range(_end - pd.Timedelta(days=29), _end, freq='D').strftime('%Y-%m-%d')}); merged = _cal.merge(forecasts_all.drop_duplicates('forecast_date', keep='last'), on='forecast_date', how='left').merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
+    if oof_series is not None:
+        merged['oof_prob'] = merged['forecast_date'].map(oof_series)
     dates = pd.to_datetime(merged['forecast_date'])
     fig, axes = plt.subplots(3, 1, figsize=(12.8, 10.6), sharex=True, gridspec_kw={'hspace': 0.46})
     fig.patch.set_facecolor('#0d1117')
@@ -415,7 +417,9 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs):
         for spine in ax.spines.values(): spine.set_color('#30363d')
     probs_pct = merged['probability'] * 100.0
     mod_thr = float(metrics.get('optimal_threshold', 0.15)) * 100.0
-    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=5.5, linewidth=2, label='Ensemble Storm Prob (%)')
+    if 'oof_prob' in merged.columns and merged['oof_prob'].notna().any():
+        axes[0].plot(dates, pd.to_numeric(merged['oof_prob'], errors='coerce') * 100.0, color='#8b949e', linestyle='--', marker='.', markersize=4, linewidth=1.3, alpha=0.45, zorder=1, label='Causal OOF Prob (%)')
+    axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=5.5, linewidth=2, zorder=3, label='Ensemble Storm Prob (%)')
     axes[0].fill_between(dates, probs_pct, color='#58a6ff', alpha=0.18)
     if 'noaa_swpc_g1_prob' in merged.columns and merged['noaa_swpc_g1_prob'].notna().any():
         axes[0].plot(dates, merged['noaa_swpc_g1_prob'] * 100.0, color='#79c0ff', linestyle=':', marker='d', markersize=4, linewidth=1.4, label='NOAA SWPC G1+ Prob (%)')
@@ -761,7 +765,7 @@ def train_and_forecast(df, benchmarks=None):
     print("[LIVE-30D] n=", metrics["live_30d_n"], "| Brier=", metrics["live_30d_brier"], "| HitRate=", metrics["live_30d_hit_rate"])
     forecasts_all.to_csv(FORECASTS_CSV, index=False); metrics_df = pd.concat([pd.read_csv(METRICS_CSV), pd.DataFrame([metrics])], ignore_index=True) if os.path.exists(METRICS_CSV) else pd.DataFrame([metrics]); metrics_df.to_csv(METRICS_CSV, index=False)
     with sqlite3.connect(DB_PATH) as conn: df.to_sql("daily_observations", conn, if_exists="replace", index=False); df.to_csv(__import__("pathlib").Path(CHART_PNG).parent/"daily_observations_db.csv", index=False); forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False); metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
-    render_charts(df, forecasts_all, metrics, y_val, val_probs); render_extra_charts(df, metrics, y_val, val_probs, active_cols, X, y); latest = forecasts_all.iloc[-1]
+    _oof_fd = train_df.iloc[np.concatenate([va for _, va in TimeSeriesSplit(n_splits=5, gap=1).split(X)][1:])]['forecast_date'].astype(str).to_numpy(); _oof_s = pd.Series(val_probs, index=_oof_fd).groupby(level=0).last(); render_charts(df, forecasts_all, metrics, y_val, val_probs, oof_series=_oof_s); render_extra_charts(df, metrics, y_val, val_probs, active_cols, X, y); latest = forecasts_all.iloc[-1]
     print("Latest forecast:", latest["forecast_date"], round(float(latest["probability"]), 4), latest["risk_level"], "G2+:", round(float(latest.get("g2_probability", 0.0)), 4), "ExpKp:", round(float(latest.get("expected_kp_max", 0.0)), 2), "thr:", best_t, "weights:", weights)
     print("OOF AUC:", round(auc_s, 4), "PR-AUC:", round(ap_s, 4), "BSS:", round(bss, 4), "ECE:", round(ece_s, 4), "Platt:", (f"a={cal_full.coef_[0,0]:.3f},b={cal_full.intercept_[0]:+.3f}" if cal_full is not None else "raw"), "Active features:", len(active_cols))
     update_readme(latest, metrics, best_t); send_alerts(latest, best_t); return forecasts_all
