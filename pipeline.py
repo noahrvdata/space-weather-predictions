@@ -94,7 +94,7 @@ def backfill_gfz_kp_daily(hist_df):
             return hist_df
         lo = d.min().strftime('%Y-%m-%d') if len(d) else '2017-01-01'
         hi = tod.strftime('%Y-%m-%d')
-        u = 'https://kp.gfz.de/app/files/Kp_ap_Ap_SN_F107_nowcast.txt'
+        u = 'https://kp.gfz.de/app/files/Kp_ap_Ap_SN_F107_since_1932.txt'
         raw = urllib.request.urlopen(u, timeout=15).read().decode('utf-8', 'ignore')
         rows = []
         for ln in raw.splitlines():
