@@ -734,7 +734,7 @@ def select_gated_features(train_df):
     return active
 
 def train_and_forecast(df, benchmarks=None):
-    train_df = df.dropna(subset=CORE_FEATURES + ["storm"]).copy(); train_df["next_kp_max"] = train_df["forecast_date"].map(df.drop_duplicates("date", keep="last").set_index("date")["kp_max"]); active_cols = select_gated_features(train_df)
+    train_df = df.dropna(subset=['storm']).copy(); train_df["next_kp_max"] = train_df["forecast_date"].map(df.drop_duplicates("date", keep="last").set_index("date")["kp_max"]); active_cols = select_gated_features(train_df)
     active_cols = [c for c in active_cols if c in train_df.columns and int(train_df[c].notna().sum()) >= 180 and int((train_df[c].notna() & (train_df['storm'] == 1)).sum()) >= 15]
     print(f'[GATE-COV] Active cols (>=180 non-null, >=15 storms): {len(active_cols)} / {len(FEATURE_COLS)}')
     X, y = train_df[active_cols], train_df["storm"].astype(int)
