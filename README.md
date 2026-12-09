@@ -15,7 +15,7 @@
 
 <!-- LIVE_FORECAST_START -->
 ### Latest Operational Forecast (`2026-12-10`)
-- **Storm Probability (`Kp >= 5.0`):** `5.01%` (**LOW** | Alert Thr: `19.8%`) | **G2+:** `0.85%` | **Exp Kp:** `2.94`
-- **Strictly Causal Nested OOF:** ROC-AUC `0.826` | PR-AUC `0.411` | BSS `+0.194` | ECE `0.007`
-- **Last Updated (UTC):** `2026-12-09T21:37:15Z`
+- **Storm Probability (`Kp >= 5.0`):** `5.23%` (**LOW** | Alert Thr: `19.7%`) | **G2+:** `1.46%` | **Exp Kp:** `2.88`
+- **Strictly Causal Nested OOF:** ROC-AUC `0.826` | PR-AUC `0.411` | BSS `+0.195` | ECE `0.009`
+- **Last Updated (UTC):** `2026-12-09T21:43:06Z`
 <!-- LIVE_FORECAST_END -->
