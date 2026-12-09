@@ -404,7 +404,7 @@ def optimize_blend_weights(y_true, p_list):
 def render_charts(df, forecasts_all, metrics, y_val, val_probs, oof_series=None):
     obs_aligned = df[['forecast_date', 'wind_max', 'bz_min', 'dst_min']].drop_duplicates(subset=['forecast_date'], keep='last').copy()
     obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
-    _end = pd.to_datetime(forecasts_all['forecast_date']).max(); _cal = pd.DataFrame({'forecast_date': pd.date_range(_end - pd.Timedelta(days=29), _end, freq='D').strftime('%Y-%m-%d')}); merged = _cal.merge(forecasts_all.drop_duplicates('forecast_date', keep='last'), on='forecast_date', how='left').merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
+    _end = pd.to_datetime(forecasts_all['forecast_date']).max(); _n_fc = int(pd.to_numeric(forecasts_all['probability'], errors='coerce').notna().sum()); _win_days = max(14, min(30, _n_fc + 10)); _cal = pd.DataFrame({'forecast_date': pd.date_range(_end - pd.Timedelta(days=_win_days - 1), _end, freq='D').strftime('%Y-%m-%d')}); merged = _cal.merge(forecasts_all.drop_duplicates('forecast_date', keep='last'), on='forecast_date', how='left').merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
     if oof_series is not None:
         merged['oof_prob'] = merged['forecast_date'].map(oof_series)
     dates = pd.to_datetime(merged['forecast_date'])
@@ -418,7 +418,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs, oof_series=None)
     probs_pct = merged['probability'] * 100.0
     mod_thr = float(metrics.get('optimal_threshold', 0.15)) * 100.0
     if 'oof_prob' in merged.columns and merged['oof_prob'].notna().any():
-        axes[0].plot(dates, pd.to_numeric(merged['oof_prob'], errors='coerce') * 100.0, color='#8b949e', linestyle='--', marker='.', markersize=4, linewidth=1.3, alpha=0.45, zorder=1, label='Causal OOF Prob (%)')
+        axes[0].plot(dates, pd.to_numeric(merged['oof_prob'], errors='coerce') * 100.0, color='#d2a8ff', linestyle='--', marker='s', markersize=4, linewidth=1.8, alpha=0.82, zorder=2, label='Causal OOF Prob (%)')
     axes[0].plot(dates, probs_pct, color='#58a6ff', marker='o', markersize=5.5, linewidth=2, zorder=3, label='Ensemble Storm Prob (%)')
     axes[0].fill_between(dates, probs_pct, color='#58a6ff', alpha=0.18)
     if 'noaa_swpc_g1_prob' in merged.columns and merged['noaa_swpc_g1_prob'].notna().any():
