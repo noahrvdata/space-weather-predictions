@@ -428,10 +428,10 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs, oof_series=None)
     storm_hits = merged[merged['actual_storm'] == 1.0]
     if not storm_hits.empty:
         axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=135, zorder=5, label='Verified Storm (Kp >= 5)')
-    axes[0].set_ylim(0, min(105.0, max(62.0, float(probs_pct.max()) * 1.15))); axes[0].set_yticks([0, 20, 40, 60, 80, 100])
+    axes[0].set_ylim(0, min(105.0, max(25.0, float(probs_pct.max()) * 1.25))); axes[0].set_yticks([0, 20, 40, 60, 80, 100])
     latest = merged.dropna(subset=['probability']).iloc[-1]
     sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}]  |  OOF AUC: {metrics['roc_auc']:.3f}  |  PR-AUC: {metrics['avg_precision']:.3f}  |  BSS: {metrics['brier_skill_score']:+.3f}  |  ECE: {metrics['ece']:.3f}"
-    axes[0].set_title(f'30-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=26)
+    axes[0].set_title(f'{_win_days}-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=26)
     axes[0].set_ylabel('Storm Prob (%)', color='#c9d1d9'); axes[0].text(0.99, 0.94, 'Target: Next-Day Kp >= 5.0 (G1+)', transform=axes[0].transAxes, ha='right', va='top', color='#8b949e', fontsize=8)
     axes[0].legend(loc='lower left', bbox_to_anchor=(0.0, 1.01), frameon=False, labelcolor='#c9d1d9', fontsize=8, ncol=5)
     valid_kp = merged[merged['kp_max'].notna()]
