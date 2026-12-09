@@ -15,7 +15,8 @@ try:
     import requests
     from requests.adapters import HTTPAdapter
     _SESSION = requests.Session()
-    _SESSION.headers.update({"User-Agent": "SpaceWeatherResearchPipeline/10.4"})
+    PIPELINE_VERSION = "10.6"
+    _SESSION.headers.update({"User-Agent": f"SpaceWeatherResearchPipeline/{PIPELINE_VERSION}"})
     _ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=12, max_retries=2)
     _SESSION.mount("https://", _ADAPTER)
     _SESSION.mount("http://", _ADAPTER)
@@ -87,13 +88,13 @@ def _fetch_omni_year(yr):
         for c, lim in [("bt", 900), ("sb", 900), ("ptemp", 9999990), ("dens", 900), ("spd", 9000), ("ap", 900), ("p10", 90000)]: raw.loc[raw[c] >= lim, c] = np.nan
         for c, lim in [("by", 900), ("bz", 900), ("dst", 9000)]: raw.loc[raw[c].abs() >= lim, c] = np.nan
         raw["date"] = (pd.to_datetime(raw["yr"].astype(str) + "-01-01") + pd.to_timedelta(raw["doy"] - 1, unit="D")).dt.strftime("%Y-%m-%d")
-        valid_bz = raw["bz"].notna(); raw["bz_s5"] = np.where(valid_bz, (raw["bz"] <= -5.0).astype(float), np.nan); raw["bz_si"] = np.where(raw["bz"] < 0, -raw["bz"], 0.0)
+        valid_bz = raw["bz"].notna(); raw["bz_s5"] = np.where(valid_bz, (raw["bz"] <= -5.0).astype(float), np.nan); raw["bz_si"] = np.where(valid_bz, np.maximum(-raw["bz"], 0.0), np.nan)
         bt_p = np.hypot(raw["by"].fillna(0.0), raw["bz"].fillna(0.0)); sh = np.abs(np.sin(np.arctan2(raw["by"].fillna(0.0), raw["bz"].fillna(0.0)) / 2.0))
         raw["nw"] = np.where(valid_bz & raw["spd"].notna(), (raw["spd"].clip(lower=0)**(4/3)) * (bt_p**(2/3)) * (sh**(8/3)), np.nan); raw["ak"] = np.where(raw["bt"].notna() & raw["spd"].notna(), raw["spd"].clip(lower=0) * (raw["bt"]**2) * (sh**4), np.nan)
-        raw["fwh"] = np.where(raw["spd"] >= 500.0, 1.0, 0.0); raw["prs"] = 1.6726e-6 * raw["dens"] * (raw["spd"] ** 2); raw["elc"] = raw["spd"] * raw["bz_si"] * 1e-3; raw["cpl"] = raw["spd"] * (raw["bz_si"] ** 2); raw["cs2"] = np.where(valid_bz, sh ** 2, np.nan)
+        raw["fwh"] = np.where(raw["spd"].notna(), (raw["spd"] >= 500.0).astype(float), np.nan); raw["prs"] = 1.6726e-6 * raw["dens"] * (raw["spd"] ** 2); raw["elc"] = raw["spd"] * raw["bz_si"] * 1e-3; raw["cpl"] = raw["spd"] * (raw["bz_si"] ** 2); raw["cs2"] = np.where(valid_bz, sh ** 2, np.nan)
         p_mag = ((raw["bt"] * 1e-9) ** 2) / (2.0 * 1.256637e-6); p_th = (raw["dens"] * 1e6) * 1.380649e-23 * raw["ptemp"]; raw["beta"] = np.where((p_mag > 0) & p_th.notna(), p_th / p_mag, np.nan)
         raw["ma"] = np.where((raw["bt"] > 0.1) & raw["dens"].notna() & raw["spd"].notna(), (raw["spd"] * np.sqrt(raw["dens"].clip(lower=0.0))) / (21.812 * raw["bt"]), np.nan).clip(0.1, 100.0)
-        g = raw.groupby("date", as_index=False).agg(w_m=("spd","mean"), w_x=("spd","max"), bz_m=("bz","mean"), bz_n=("bz","min"), d_m=("dens","mean"), d_x=("dens","max"), cpl_m=("cpl","mean"), bt_m=("bt", "mean"), bt_x=("bt", "max"), bz_sf=("bz_s5", "mean"), bz_si=("bz_si", "sum"), nw_m=("nw", "mean"), nw_x=("nw", "max"), ak_m=("ak", "mean"), pt_m=("ptemp", "mean"), beta_min=("beta", "min"), ap_m=("ap", "mean"), dst_x=("dst", "min"), dst_m=("dst", "mean"), dst_last=("dst", "last"), p10_max=("p10", "max"), fwh_s=("fwh", "sum"), prs_x=("prs", "max"), elc_x=("elc", "max"), cs2_m=("cs2", "mean"), sb_m=("sb", "mean"), ma_min=("ma", "min"), ma_m=("ma", "mean"))
+        g = raw.groupby("date", as_index=False).agg(w_m=("spd","mean"), w_x=("spd","max"), bz_m=("bz","mean"), bz_n=("bz","min"), d_m=("dens","mean"), d_x=("dens","max"), cpl_m=("cpl","mean"), bt_m=("bt", "mean"), bt_x=("bt", "max"), bz_sf=("bz_s5", "mean"), bz_si=("bz_si", lambda s: s.sum(min_count=1)), nw_m=("nw", "mean"), nw_x=("nw", "max"), ak_m=("ak", "mean"), pt_m=("ptemp", "mean"), beta_min=("beta", "min"), ap_m=("ap", "mean"), dst_x=("dst", "min"), dst_m=("dst", "mean"), dst_last=("dst", "last"), p10_max=("p10", "max"), fwh_s=("fwh", lambda s: s.sum(min_count=1)), prs_x=("prs", "max"), elc_x=("elc", "max"), cs2_m=("cs2", "mean"), sb_m=("sb", "mean"), ma_min=("ma", "min"), ma_m=("ma", "mean"))
         g["dst_r"] = g["dst_last"] - g["dst_x"]; g["lp10"] = np.where(g["p10_max"].notna(), np.log10(g["p10_max"].clip(lower=1e-3)), np.nan)
         return g.drop(columns=["dst_last", "p10_max"])
     except Exception as ye: print("OMNI2 year skip:", yr, ye); return pd.DataFrame()
@@ -195,7 +196,7 @@ def merge_nasa_donki(df):
     for c in ["donki_cme_arrival_prob", "donki_cme_max_speed", "donki_enlil_kp_max"]:
         if c not in df.columns: df[c] = np.nan
     now_d = pd.Timestamp.now(tz="UTC").normalize().tz_localize(None)
-    need_full = int(pd.to_numeric(df["donki_cme_arrival_prob"], errors="coerce").notna().sum()) < 1000
+    need_full = int(pd.to_numeric(df["donki_cme_arrival_prob"], errors="coerce").isna().sum()) > 20
     q_start = max(pd.Timestamp("2010-01-01"), pd.to_datetime(df["date"].min())) if need_full else (now_d - pd.Timedelta(days=14))
     cur, wins = q_start, []
     while cur <= now_d: nxt = min(cur + pd.Timedelta(days=60), now_d); wins.append((cur.strftime("%Y-%m-%d"), nxt.strftime("%Y-%m-%d"))); cur = nxt + pd.Timedelta(days=1)
@@ -226,7 +227,7 @@ def merge_nasa_donki(df):
                         d_p[obs_str] = max(d_p.get(obs_str, 0.0), pr); d_s[obs_str] = max(d_s.get(obs_str, 0.0), spd); d_k[obs_str] = max(d_k.get(obs_str, 0.0), ekp)
     w_s = q_start if need_full else (now_d - pd.Timedelta(days=10)); m_q = df["date"] >= w_s.strftime("%Y-%m-%d")
     for col, mp in [("donki_cme_arrival_prob", d_p), ("donki_cme_max_speed", d_s), ("donki_enlil_kp_max", d_k)]: df.loc[m_q, col] = df.loc[m_q, "date"].map(mp).fillna(0.0)
-    print("Merged NASA DONKI WSA-Enlil across", int(df["donki_cme_arrival_prob"].notna().sum()), "rows"); return df
+    print(f"Merged NASA DONKI WSA-Enlil ({sum(ok for ok, _ in res_list)}/{len(wins)} wins) across", int(df["donki_cme_arrival_prob"].notna().sum()), "rows"); return df
 def pull_noaa_realtime():
     b = "https://services.swpc.noaa.gov"
     req_urls = {"kp": [b+"/products/noaa-planetary-k-index.json"], "plasma": [b+"/json/rtsw/rtsw_wind_1m.json", b+"/products/solar-wind/plasma-7-day.json", b+"/products/solar-wind/plasma-3-day.json", b+"/products/solar-wind/plasma-2-hour.json"], "mag": [b+"/json/rtsw/rtsw_mag_1m.json", b+"/products/solar-wind/mag-7-day.json", b+"/products/solar-wind/mag-3-day.json", b+"/products/solar-wind/mag-2-hour.json"], "flux": [b+"/json/f107_cm_flux.json"]}
@@ -248,7 +249,7 @@ def pull_noaa_realtime():
     mag_df["time_tag"] = pd.to_datetime(mag_df["time_tag"], utc=True); mag_df["date"] = mag_df["time_tag"].dt.strftime("%Y-%m-%d")
     for col in ["bx_gsm", "by_gsm", "bz_gsm", "bt"]: mag_df[col] = pd.to_numeric(mag_df[col], errors="coerce") if col in mag_df.columns else np.nan
     mag_df.loc[mag_df["bz_gsm"].abs() > 120, "bz_gsm"] = np.nan; mag_df["bt"] = mag_df["bt"].fillna(np.sqrt(mag_df["bx_gsm"]**2 + mag_df["by_gsm"]**2 + mag_df["bz_gsm"]**2))
-    sw = pd.merge_asof(plasma_df.sort_values("time_tag"), mag_df[["time_tag", "bx_gsm", "by_gsm", "bz_gsm", "bt"]].sort_values("time_tag"), on="time_tag", direction="nearest", tolerance=pd.Timedelta("5min")).sort_values("time_tag")
+    _ts = pd.DataFrame({"time_tag": pd.concat([plasma_df["time_tag"], mag_df["time_tag"]]).dropna().drop_duplicates().sort_values()}); _p = plasma_df.sort_values("time_tag"); _m = mag_df[["time_tag", "bx_gsm", "by_gsm", "bz_gsm", "bt"]].sort_values("time_tag"); sw = pd.merge_asof(pd.merge_asof(_ts, _p, on="time_tag", direction="nearest", tolerance=pd.Timedelta("5min")), _m, on="time_tag", direction="nearest", tolerance=pd.Timedelta("5min")).sort_values("time_tag"); sw["date"] = sw["time_tag"].dt.strftime("%Y-%m-%d")
     valid_mag = sw["bz_gsm"].notna(); sw["dt_min"] = sw["time_tag"].diff().dt.total_seconds().div(60.0).clip(lower=0.0, upper=15.0).fillna(1.0); sw["pressure"] = 1.6726e-6 * sw["density"] * (sw["speed"] ** 2); sw["dp_dt"] = sw["pressure"].diff().fillna(0.0) / sw["dt_min"].replace(0.0, 1.0)
     p_mag = ((sw["bt"] * 1e-9) ** 2) / (2.0 * 1.256637e-6); p_th = (sw["density"] * 1e6) * 1.380649e-23 * sw["temperature"]; sw["plasma_beta"] = np.where((p_mag > 0) & p_th.notna(), p_th / p_mag, np.nan)
     sw["bz_south"] = np.where(sw["bz_gsm"] < 0, -sw["bz_gsm"], 0.0); sw["bz_strong_s"] = np.where(valid_mag, (sw["bz_gsm"] <= -5.0).astype(float), np.nan)
@@ -532,6 +533,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
                 for _ in range(2): Xp = Xv.copy(); Xp[c] = rng.permutation(Xp[c].to_numpy()); ds.append(float(brier_score_loss(yv, _pe(Xp))) - b0)
                 imps[c] = max(0.0, float(np.mean(ds))) * 1000.0
             sc, imp_lbl = pd.Series(imps).sort_values().tail(15), "Out-of-Sample Perm dBrier (x1e-3)"
+            _fi = pd.DataFrame({"run_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "feature": sc.index[::-1], "perm_dbrier_1e3": sc.values[::-1]}); _fip = os.path.join(STATS_DIR, "feature_importance_history_db.csv"); _fi.to_csv(_fip, mode="a", header=not os.path.exists(_fip), index=False)
         else:
             imp = SimpleImputer(strategy="median", keep_empty_features=True).fit(X_fit[cols])
             et = ExtraTreesClassifier(n_estimators=200, max_depth=12, min_samples_leaf=6, max_features=0.35, random_state=42, n_jobs=1).fit(imp.transform(X_fit[cols]), np.asarray(y_fit, dtype=int))
@@ -543,7 +545,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             ax.tick_params(colors="#c9d1d9", labelsize=8.5)
             for sp in ax.spines.values(): sp.set_color("#30363d")
         b1.grid(True, ls=":", alpha=0.22, color="#8b949e")
-        b1.barh([c + ' [' + next((u for k,u in (('frac','0-1'),('mins','min'),('hours','h'),('days','days'),('pressure','nPa'),('electric','mV/m'),('prob','%'),('speed','km/s'),('wind','km/s'),('bz','nT'),('bt','nT'),('dst','nT'),('kp','0-9'),('hp30','0-9'),('f107','sfu'),('flux','sfu'),('xray','W/m2'),('proton','pfu'),('electron','efu'),('aurora','GW'),('dens','p/cm3'),('cme','km/s')) if k in c.lower()), 'idx') + ']' for c in sc.index], sc.values, color='#58a6ff'); b1.set_xlabel(imp_lbl, color='#c9d1d9')
+        b1.barh([c + ' [' + next((u for k,u in (('frac','0-1'),('mins','min'),('hours','h'),('days','days'),('pressure','nPa'),('electric','mV/m'),('prob','%'),('speed','km/s'),('wind','km/s'),('bz','nT'),('bt','nT'),('dst','nT'),('kp','0-9'),('hp30','0-9'),('f107','sfu'),('flux','sfu'),('xray','W/m2'),('temp','K'),('proton','pfu'),('electron','efu'),('aurora','GW'),('dens','p/cm3'),('cme','km/s')) if k in c.lower()), 'idx') + ']' for c in sc.index], sc.values, color='#58a6ff'); b1.set_xlabel(imp_lbl, color='#c9d1d9')
         b1.set_title("Top 15 Ensemble Drivers (Out-of-Sample)", color="#f0f6fc", fontsize=10, fontweight="bold")
         hm_c = ["kp_max", "wind_max", "bz_min", "hp30_max"]
         hm_c = [c for c in hm_c if c in df.columns]
@@ -584,13 +586,13 @@ def update_readme(latest, metrics, thr):
     if os.path.exists(FORECASTS_CSV):
         try:
             fc = pd.read_csv(FORECASTS_CSV)
-            v = fc.dropna(subset=["actual_storm", "probability","noaa_swpc_g1_prob"])
+            _ut = pd.to_datetime(fc.get("updated_utc"), utc=True, errors="coerce"); _ft = pd.to_datetime(fc["forecast_date"], utc=True, errors="coerce"); v = fc[_ut < _ft].dropna(subset=["actual_storm", "probability", "noaa_swpc_g1_prob"])
             if len(v) >= 30:
                 bm = brier_score_loss( v["actual_storm"],v["probability"])
                 bn = brier_score_loss( v["actual_storm"],v["noaa_swpc_g1_prob"])
                 live_s = f"\n- **Live Head-to-Head ({len(v)}d Brier):** Model `{bm:.4f}` vs. NOAA SWPC `{bn:.4f}`"
         except Exception: pass
-    block = f"<!-- LIVE_FORECAST_START -->\n### Latest Operational Forecast (`{f_d}`)\n- **Storm Probability (`Kp >= 5.0`):** `{pr:.2%}` (**{rk}** | Alert Thr: `{thr:.1%}`) | **G2+:** `{g2:.2%}` | **Exp Kp:** `{ekp:.2f}`\n- **Expanding-Window OOF:** ROC-AUC `{metrics['roc_auc']:.3f}` | PR-AUC `{metrics['avg_precision']:.3f}` | BSS `{metrics['brier_skill_score']:+.3f}` | ECE `{metrics['ece']:.3f}`{live_s}\n- **Last Updated (UTC):** `{upd}`\n<!-- LIVE_FORECAST_END -->"
+    block = f"<!-- LIVE_FORECAST_START -->\n### Latest Operational Forecast (`{f_d}`)\n- **Storm Probability (`Kp >= 5.0`):** `{pr:.2%}` (**{rk}** | Alert Thr: `{thr:.1%}`) | **G2+:** `{g2:.2%}` | **Exp Kp:** `{ekp:.2f}`\n- **Strictly Causal Nested OOF:** ROC-AUC `{metrics['roc_auc']:.3f}` | PR-AUC `{metrics['avg_precision']:.3f}` | BSS `{metrics['brier_skill_score']:+.3f}` | ECE `{metrics['ece']:.3f}`{live_s}\n- **Last Updated (UTC):** `{upd}`\n<!-- LIVE_FORECAST_END -->"
     s_t = "<!-- LIVE_FORECAST_START -->"
     e_t = "<!-- LIVE_FORECAST_END -->"
     if s_t in txt and e_t in txt:
@@ -694,10 +696,10 @@ def _eval_oof_cols(train_df, cols, return_cal=False):
         b = pd.to_numeric(ev.get("bz_min", 0.0), errors="coerce").fillna(0.0).to_numpy()
         rp = np.where((w >= 500.0) & (b <= -5.0), 0.65, np.where((w >= 450.0) | (b <= -5.0), 0.25, 0.05))
         rbss = round(float(1.0 - brier_score_loss(y_val, rp) / bb), 4) if bb > 0 else 0.0
-        kv = pd.to_numeric(ev["kp_max"].shift(-1), errors="coerce").to_numpy() if "kp_max" in ev.columns else np.full(n, np.nan)
+        kv = pd.to_numeric(ev["next_kp_max"], errors="coerce").to_numpy() if "next_kp_max" in ev.columns else (pd.to_numeric(ev["kp_max"].shift(-1), errors="coerce").to_numpy() if "kp_max" in ev.columns else np.full(n, np.nan))
         g1 = (kv >= 5.0) & (kv < 6.0); g2 = kv >= 6.0
-        sev = {k: {"events": int(np.sum(msk)), "mean_pred_prob": round(float(np.mean(vp[msk])), 4), "recall_at_thr": round(float(np.mean(vp[msk] >= 0.18)), 4)} for k, msk in (("g1_5_to_5_9", g1), ("g2_plus_6_plus", g2)) if int(np.sum(msk)) > 0}
-        ng = pd.to_numeric(ev.get("noaa_g1_prob", np.nan), errors="coerce").to_numpy(); mg = np.isfinite(ng); ng = np.where(mg, ng, np.clip((pd.to_numeric(ev.get("kp_max", 0.0), errors="coerce").to_numpy() - 2.5) / 3.5, 0.01, 0.95)); mg = np.isfinite(ng) & (len(np.unique(y_val)) == 2); ng = pd.to_numeric(ev.get("noaa_g1_prob", np.nan), errors="coerce").to_numpy(); mg = np.isfinite(ng); ng = np.where(mg, ng, np.clip((pd.to_numeric(ev.get("kp_max", 0.0), errors="coerce").to_numpy() - 2.5) / 3.5, 0.01, 0.95)); mg = np.isfinite(ng) & (len(np.unique(y_val)) == 2); aud["baselines"] = {"persistence_bss": round(p_bss, 4), "wind_bz_rule_bss": rbss, "noaa_swpc_g1": {"n": int(np.sum(mg)), "auc": round(float(roc_auc_score(y_val[mg], ng[mg])), 4), "brier": round(float(brier_score_loss(y_val[mg], ng[mg])), 4)} if int(np.sum(mg)) >= 20 else None}
+        _pr, _rc, _th = precision_recall_curve(y_val, vp); _f1 = np.where((_pr[:-1] + _rc[:-1]) > 0, 2 * _pr[:-1] * _rc[:-1] / (_pr[:-1] + _rc[:-1]), 0.0); opt_t = float(np.clip(round(_th[int(np.argmax(_f1))], 3), 0.10, 0.35)) if len(_th) > 0 else 0.15; sev = {k: {"events": int(np.sum(msk)), "mean_pred_prob": round(float(np.mean(vp[msk])), 4), "recall_at_thr": round(float(np.mean(vp[msk] >= opt_t)), 4), "threshold": opt_t} for k, msk in (("g1_5_to_5_9", g1), ("g2_plus_6_plus", g2)) if int(np.sum(msk)) > 0}
+        ng = pd.to_numeric(ev.get("noaa_g1_prob", np.nan), errors="coerce").to_numpy(); mg = np.isfinite(ng); ng_ok = int(np.sum(mg)) >= 20 and len(np.unique(y_val[mg])) == 2; kp_px = np.clip((pd.to_numeric(ev.get("kp_max", 0.0), errors="coerce").to_numpy() - 2.5) / 3.5, 0.01, 0.95); mkp = np.isfinite(kp_px) & (len(np.unique(y_val)) == 2); aud["baselines"] = {"persistence_bss": round(p_bss, 4), "wind_bz_rule_bss": rbss, "kp_linear_proxy": {"n": int(np.sum(mkp)), "auc": round(float(roc_auc_score(y_val[mkp], kp_px[mkp])), 4), "brier": round(float(brier_score_loss(y_val[mkp], kp_px[mkp])), 4)} if int(np.sum(mkp)) >= 20 else None, "noaa_swpc_g1": {"n": int(np.sum(mg)), "auc": round(float(roc_auc_score(y_val[mg], ng[mg])), 4), "brier": round(float(brier_score_loss(y_val[mg], ng[mg])), 4)} if ng_ok else None}
         aud["severity"] = sev
         json.dump(aud, open(os.path.join(STATS_DIR, "scientific_audit.json"), "w"), indent=2)
         print(f"[EXTRAS] Rule BSS={rbss:+.3f} | Sev={sev}")
@@ -707,7 +709,7 @@ def _eval_oof_cols(train_df, cols, return_cal=False):
 
 def select_gated_features(train_df):
     gate_p = os.path.join(STATS_DIR, "active_features.json"); new_all = {c for g in NEW_GROUPS.values() for c in g}
-    base_cols = [c for c in FEATURE_COLS if c not in new_all]; avail = {k: int(train_df[cols].notna().any(axis=1).sum() >= 200) for k, cols in NEW_GROUPS.items()}
+    base_cols = [c for c in FEATURE_COLS if c not in new_all and c in train_df.columns and int(train_df[c].notna().sum()) >= 180 and int((train_df[c].notna() & (train_df["storm"] == 1)).sum()) >= 15]; avail = {k: int(train_df[cols].notna().any(axis=1).sum() >= 200) for k, cols in NEW_GROUPS.items()}
     if os.path.exists(gate_p):
         try:
             cfg = json.load(open(gate_p, "r", encoding="utf-8")); age_d = (pd.Timestamp.now(tz="UTC") - pd.to_datetime(cfg.get("checked_utc"), utc=True)).total_seconds() / 86400.0
@@ -728,7 +730,7 @@ def select_gated_features(train_df):
     return active
 
 def train_and_forecast(df, benchmarks=None):
-    train_df = df.dropna(subset=CORE_FEATURES + ["storm"]).copy(); active_cols = select_gated_features(train_df)
+    train_df = df.dropna(subset=CORE_FEATURES + ["storm"]).copy(); train_df["next_kp_max"] = train_df["forecast_date"].map(df.drop_duplicates("date", keep="last").set_index("date")["kp_max"]); active_cols = select_gated_features(train_df)
     active_cols = [c for c in active_cols if c in train_df.columns and int(train_df[c].notna().sum()) >= 180 and int((train_df[c].notna() & (train_df['storm'] == 1)).sum()) >= 15]
     print(f'[GATE-COV] Active cols (>=180 non-null, >=15 storms): {len(active_cols)} / {len(FEATURE_COLS)}')
     X, y = train_df[active_cols], train_df["storm"].astype(int)
@@ -748,11 +750,11 @@ def train_and_forecast(df, benchmarks=None):
         td_u = datetime.now(timezone.utc).strftime("%Y-%m-%d"); prev = pd.read_csv(FORECASTS_CSV); prev.loc[prev["forecast_date"].astype(str) >= td_u, "actual_storm"] = np.nan; actual_map = df.dropna(subset=["storm"]).set_index("forecast_date")["storm"].to_dict(); prev["actual_storm"] = prev["forecast_date"].map(actual_map).fillna(prev["actual_storm"])
         for col in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob", "g2_probability", "expected_kp_max"]:
             if col not in prev.columns: prev[col] = np.nan
-        existing_dates = set(prev["forecast_date"].astype(str)); forecasts_all = pd.concat([prev, cand[~cand["forecast_date"].astype(str).isin(existing_dates)], cand[cand["forecast_date"].astype(str) > td_u]], ignore_index=True).sort_values("forecast_date")
+        existing_dates = set(prev["forecast_date"].astype(str)); f_d_s = cand["forecast_date"].astype(str); add_c = cand[(f_d_s > td_u) | ((f_d_s == td_u) & (~f_d_s.isin(existing_dates)))]; forecasts_all = pd.concat([prev, add_c], ignore_index=True).sort_values("forecast_date")
         for bcol in ["noaa_swpc_kp_forecast", "noaa_swpc_g1_prob"]: forecasts_all[bcol] = forecasts_all.groupby("forecast_date")[bcol].transform(lambda s: s.bfill().ffill())
         forecasts_all = forecasts_all.drop_duplicates(subset=["forecast_date"], keep="last")
     else: forecasts_all = cand
-    _ev30 = forecasts_all.dropna(subset=["actual_storm", "probability"]).tail(30)
+    _ut = pd.to_datetime(forecasts_all.get("updated_utc"), utc=True, errors="coerce"); _ft = pd.to_datetime(forecasts_all["forecast_date"], utc=True, errors="coerce"); _ev30 = forecasts_all[(_ut < _ft) & forecasts_all["actual_storm"].notna() & forecasts_all["probability"].notna()].tail(30)
     metrics["live_30d_n"] = int(len(_ev30))
     metrics["live_30d_brier"] = round(float(np.mean((_ev30["probability"].astype(float) - _ev30["actual_storm"].astype(float)) ** 2)), 6) if len(_ev30) > 0 else np.nan
     metrics["live_30d_hit_rate"] = round(float(np.mean(_ev30["predicted_storm"].astype(int) == _ev30["actual_storm"].astype(int))), 4) if len(_ev30) > 0 else np.nan
@@ -777,7 +779,7 @@ def sync_kaggle(forecasts_df):
     for src, dst in [(DATASET_CSV, 'space_weather_dataset.csv'), (METRICS_CSV, 'model_metrics_history.csv'), (CHART_PNG, 'forecast_chart.png'), (DIAG_PNG, 'validation_diagnostics.png'), (PR_PNG, 'threshold_pr_diagnostics.png'), (DRV_PNG, 'feature_drivers.png')]:
         if os.path.exists(src): shutil.copy2(src, os.path.join(KAGGLE_STAGE, dst))
     desc = '## Daily Geomagnetic Storm Probability & Solar Wind Dataset' + chr(10)*2 + 'Updated daily at **14:00 UTC (6:00 AM PT)** via a Brier-optimized 3-model calibrated ensemble (HistGradientBoosting + ExtraTrees + LogisticRegression) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, ICME magnetic cloud diagnostics (plasma beta, proton temperature ratio, Newell & Akasofu coupling), Kyoto Dst, GOES log X-ray/particle flux, OVATION auroral power, 27-day coronal hole recurrence, and GFZ Hp30, NASA DONKI WSA-Enlil CME arrivals, IMF sigmaB/Alfven Mach, Platt-Logit calibration, and NOAA SWPC G1+ benchmarks.' + chr(10)*2 + '### Risk Tiers (Next-Day Kp >= 5.0)' + chr(10) + '- **LOW**: < Optimal OOF Threshold | **MODERATE**: >= Optimal Threshold & < 50% | **HIGH**: >= 50%' + chr(10)*2 + '### Validation & Data Provenance\n- **Strictly Causal Nested OOF (5-fold, 1-day embargo):** Blend weights and Platt calibration for each fold are fit exclusively on earlier folds, with 95% bootstrap CIs and Solar Min/Max stratification.\n- **Prospective Integrity:** Storm outcomes are labeled only after UTC day completion, and issued daily probabilities are locked once the target UTC day starts.\n- **Data Provenance:** Historical training records use NASA SPDF OMNI2 definitive archives; live updates use operational NOAA SWPC, GFZ Hp30, and NASA DONKI quick-look telemetry.\n\nSource code & live charts: https://github.com/noahrvdata/space-weather-predictions'
-    f_cols = [{'name': 'forecast_date', 'description': 'Target UTC date (YYYY-MM-DD)', 'type': 'string'}, {'name': 'actual_storm', 'description': 'Observed binary outcome (1 if next-day Kp >= 5.0)', 'type': 'number'}, {'name': 'probability', 'description': 'Calibrated ensemble storm probability (0 to 1)', 'type': 'number'}, {'name': 'predicted_storm', 'description': 'Binary storm alert flag using optimal OOF F1 threshold', 'type': 'number'}, {'name': 'risk_level', 'description': 'LOW, MODERATE, or HIGH (>=50%)', 'type': 'string'}, {'name': 'noaa_swpc_kp_forecast', 'description': 'Official NOAA SWPC predicted max Kp benchmark', 'type': 'number'}, {'name': 'noaa_swpc_g1_prob', 'description': 'Official NOAA SWPC G1+ storm probability benchmark (0 to 1)', 'type': 'number'}, {'name': 'updated_utc', 'description': 'UTC generation timestamp', 'type': 'string'}]
+    f_cols = [{'name': 'forecast_date', 'description': 'Target UTC date (YYYY-MM-DD)', 'type': 'string'}, {'name': 'actual_storm', 'description': 'Observed binary outcome (1 if next-day Kp >= 5.0)', 'type': 'number'}, {'name': 'probability', 'description': 'Calibrated ensemble storm probability (0 to 1)', 'type': 'number'}, {'name': 'predicted_storm', 'description': 'Binary storm alert flag using optimal OOF F1 threshold', 'type': 'number'}, {'name': 'risk_level', 'description': 'LOW, MODERATE, or HIGH (>=50%)', 'type': 'string'}, {'name': 'g2_probability', 'description': 'Next-day G2+ storm (Kp >= 6.0) probability (0 to 1)', 'type': 'number'}, {'name': 'expected_kp_max', 'description': 'Predicted next-day daily max Kp (0 to 9)', 'type': 'number'}, {'name': 'noaa_swpc_kp_forecast', 'description': 'Official NOAA SWPC predicted max Kp benchmark', 'type': 'number'}, {'name': 'noaa_swpc_g1_prob', 'description': 'Official NOAA SWPC G1+ storm probability benchmark (0 to 1)', 'type': 'number'}, {'name': 'updated_utc', 'description': 'UTC generation timestamp', 'type': 'string'}]
     meta = {'title': 'Space Weather Daily Predictions', 'subtitle': 'Daily geomagnetic storm (Kp >= 5) probabilities, Dst, ICME & solar wind data', 'description': desc, 'id': f'{user}/space-weather-daily-predictions', 'licenses': [{'name': 'CC0-1.0'}], 'keywords': ['earth and nature', 'astronomy', 'time series analysis', 'weather and climate', 'gradient boosting'], 'resources': [{'path': 'latest_forecasts.csv', 'description': 'Daily next-day geomagnetic storm probabilities, risk tiers, and NOAA SWPC benchmarks', 'schema': {'fields': f_cols}}, {'path': 'space_weather_dataset.csv', 'description': 'Historical OMNI2-backfilled and real-time daily solar wind, ICME plasma beta/temp, Kyoto Dst, GOES X-ray/particle, OVATION aurora, and Kp features'}, {'path': 'model_metrics_history.csv', 'description': 'Strictly causal nested OOF ROC-AUC, PR-AUC, Brier Skill Score, ECE, optimal threshold & blend weights'}, {'path': 'forecast_chart.png', 'description': '30-day next-day G1+ storm probabilities (%) vs. NOAA SWPC benchmarks, observed daily max Kp (0-9), and prior-day solar wind speed (km/s) & min IMF Bz (nT).'}, {'path': 'validation_diagnostics.png', 'description': 'Strictly causal nested OOF validation (gap=1 day): ROC discrimination (AUC with 95% CI) and reliability curve (ECE & BSS with 95% CI).'}, {'path': 'threshold_pr_diagnostics.png', 'description': 'Precision-Recall trade-off (%) vs. historical storm base rate and F1 score (0-1) across alert probability cutoffs.'}, {'path': 'feature_drivers.png', 'description': 'Top 15 ensemble drivers by out-of-sample permutation dBrier (x1e-3) with physical units, plus 14-day driver intensity scaled to all-time 95th percentiles.'}]}
     with open(os.path.join(KAGGLE_STAGE, 'dataset-metadata.json'), 'w') as f: json.dump(meta, f, indent=2)
     msg = 'v10.5: causal nested calibration, ensemble permutation drivers & UTC lock ' + datetime.now(timezone.utc).strftime('%Y-%m-%d')

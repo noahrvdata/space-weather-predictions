@@ -5,6 +5,9 @@
 ![30-Day Space Weather Forecast](Research_Statistics/forecast_chart.png)
 
 ![Validation ROC & Calibration](Research_Statistics/validation_diagnostics.png)
+![Threshold & PR Diagnostics](Research_Statistics/threshold_pr_diagnostics.png)
+![Feature Drivers](Research_Statistics/feature_drivers.png)
+
 
 - **Automated Run:** Daily at **6:00 AM PT (`14:00 UTC`)** via GitHub Actions.
 - **Ensemble & Physics:** Brier-optimized 3-model calibrated ensemble (`HistGradientBoosting` + `ExtraTrees` + `LogisticRegression` via `TimeSeriesSplit`) combining **NASA SPDF OMNI2** historical daily archives with **NOAA SWPC** real-time solar wind, **ICME magnetic cloud diagnostics** (plasma beta, proton temperature depression ratio, sustained southward $B_z$, pressure shocks, Newell & Akasofu coupling), **Kyoto Dst**, **GOES log X-ray, proton & >= 2 MeV electron flux**, **SWPC radio bursts**, **OVATION auroral power**, **27-day coronal hole recurrence**, and **NOAA SWPC G1+ benchmarks**.
