@@ -66,10 +66,24 @@ def fetch_optional(urls, label):
 def to_swpc_df(raw, rename_map=None):
     df = pd.DataFrame(raw[1:], columns=raw[0]) if isinstance(raw, list) and len(raw) > 1 and isinstance(raw[0], list) else pd.DataFrame(raw)
     return df.rename(columns=rename_map) if rename_map else df
+def _fetch_omni_bytes(url):
+    import time, subprocess, urllib.request
+    err = None
+    for i in range(2):
+        try:
+            c = ['curl','-4','-fsSL','--connect-timeout','15','--max-time','45',url]
+            return subprocess.check_output(c, stderr=subprocess.DEVNULL)
+        except Exception as e: err = e
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=25) as r: return r.read()
+        except Exception as e: err = e
+        time.sleep(3)
+    raise err
 def _fetch_omni_year(yr):
     url = f"https://spdf.gsfc.nasa.gov/pub/data/omni/low_res_omni/omni2_{yr}.dat"
     try:
-        import io, urllib.request; raw = pd.read_csv(io.BytesIO(urllib.request.urlopen(url, timeout=15).read()), sep=r"\s+", header=None, usecols=[0, 1, 8, 15, 16, 18, 22, 23, 24, 39, 40, 50], names=["yr", "doy", "bt", "by", "bz", "sb", "ptemp", "dens", "spd", "ap", "dst", "p10"], encoding="latin-1")
+        import io, urllib.request; raw = pd.read_csv(io.BytesIO(_fetch_omni_bytes(url)), sep=r"\s+", header=None, usecols=[0, 1, 8, 15, 16, 18, 22, 23, 24, 39, 40, 50], names=["yr", "doy", "bt", "by", "bz", "sb", "ptemp", "dens", "spd", "ap", "dst", "p10"], encoding="latin-1")
         for c, lim in [("bt", 900), ("sb", 900), ("ptemp", 9999990), ("dens", 900), ("spd", 9000), ("ap", 900), ("p10", 90000)]: raw.loc[raw[c] >= lim, c] = np.nan
         for c, lim in [("by", 900), ("bz", 900), ("dst", 9000)]: raw.loc[raw[c].abs() >= lim, c] = np.nan
         raw["date"] = (pd.to_datetime(raw["yr"].astype(str) + "-01-01") + pd.to_timedelta(raw["doy"] - 1, unit="D")).dt.strftime("%Y-%m-%d")
@@ -131,8 +145,7 @@ def backfill_omni2_daily(hist_df):
         vc = yrs[m].value_counts().items()
         need = sorted(int(y) for y, n in vc if pd.notna(y) and 1995<=int(y)<=max_yr and (n>5 or int(y)>=2025))
         if not need: return hist_df
-        with ThreadPoolExecutor(max_workers=4) as ex:
-            parts = [d for d in ex.map(_fetch_omni_year, need) if not d.empty]
+        parts = [d for d in (_fetch_omni_year(y) for y in need) if not d.empty]
         if not parts: return hist_df
         omni_df = pd.concat(parts, ignore_index=True).drop_duplicates('date')
         out = hist_df.merge(omni_df, on='date', how='left')
