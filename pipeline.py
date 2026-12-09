@@ -69,33 +69,90 @@ def to_swpc_df(raw, rename_map=None):
 def _fetch_omni_year(yr):
     url = f"https://spdf.gsfc.nasa.gov/pub/data/omni/low_res_omni/omni2_{yr}.dat"
     try:
-        raw = pd.read_csv(url, sep=r"\s+", header=None, usecols=[0, 1, 8, 15, 16, 18, 22, 23, 24, 39, 40, 50], names=["yr", "doy", "bt", "by", "bz", "sb", "ptemp", "dens", "spd", "ap", "dst", "p10"], encoding="latin-1")
+        import io, urllib.request; raw = pd.read_csv(io.BytesIO(urllib.request.urlopen(url, timeout=15).read()), sep=r"\s+", header=None, usecols=[0, 1, 8, 15, 16, 18, 22, 23, 24, 39, 40, 50], names=["yr", "doy", "bt", "by", "bz", "sb", "ptemp", "dens", "spd", "ap", "dst", "p10"], encoding="latin-1")
         for c, lim in [("bt", 900), ("sb", 900), ("ptemp", 9999990), ("dens", 900), ("spd", 9000), ("ap", 900), ("p10", 90000)]: raw.loc[raw[c] >= lim, c] = np.nan
         for c, lim in [("by", 900), ("bz", 900), ("dst", 9000)]: raw.loc[raw[c].abs() >= lim, c] = np.nan
         raw["date"] = (pd.to_datetime(raw["yr"].astype(str) + "-01-01") + pd.to_timedelta(raw["doy"] - 1, unit="D")).dt.strftime("%Y-%m-%d")
         valid_bz = raw["bz"].notna(); raw["bz_s5"] = np.where(valid_bz, (raw["bz"] <= -5.0).astype(float), np.nan); raw["bz_si"] = np.where(raw["bz"] < 0, -raw["bz"], 0.0)
         bt_p = np.hypot(raw["by"].fillna(0.0), raw["bz"].fillna(0.0)); sh = np.abs(np.sin(np.arctan2(raw["by"].fillna(0.0), raw["bz"].fillna(0.0)) / 2.0))
         raw["nw"] = np.where(valid_bz & raw["spd"].notna(), (raw["spd"].clip(lower=0)**(4/3)) * (bt_p**(2/3)) * (sh**(8/3)), np.nan); raw["ak"] = np.where(raw["bt"].notna() & raw["spd"].notna(), raw["spd"].clip(lower=0) * (raw["bt"]**2) * (sh**4), np.nan)
-        raw["fwh"] = np.where(raw["spd"] >= 500.0, 1.0, 0.0); raw["prs"] = 1.6726e-6 * raw["dens"] * (raw["spd"] ** 2); raw["elc"] = raw["spd"] * raw["bz_si"] * 1e-3; raw["cs2"] = np.where(valid_bz, sh ** 2, np.nan)
+        raw["fwh"] = np.where(raw["spd"] >= 500.0, 1.0, 0.0); raw["prs"] = 1.6726e-6 * raw["dens"] * (raw["spd"] ** 2); raw["elc"] = raw["spd"] * raw["bz_si"] * 1e-3; raw["cpl"] = raw["spd"] * (raw["bz_si"] ** 2); raw["cs2"] = np.where(valid_bz, sh ** 2, np.nan)
         p_mag = ((raw["bt"] * 1e-9) ** 2) / (2.0 * 1.256637e-6); p_th = (raw["dens"] * 1e6) * 1.380649e-23 * raw["ptemp"]; raw["beta"] = np.where((p_mag > 0) & p_th.notna(), p_th / p_mag, np.nan)
         raw["ma"] = np.where((raw["bt"] > 0.1) & raw["dens"].notna() & raw["spd"].notna(), (raw["spd"] * np.sqrt(raw["dens"].clip(lower=0.0))) / (21.812 * raw["bt"]), np.nan).clip(0.1, 100.0)
-        g = raw.groupby("date", as_index=False).agg(bt_m=("bt", "mean"), bt_x=("bt", "max"), bz_sf=("bz_s5", "mean"), bz_si=("bz_si", "sum"), nw_m=("nw", "mean"), nw_x=("nw", "max"), ak_m=("ak", "mean"), pt_m=("ptemp", "mean"), beta_min=("beta", "min"), ap_m=("ap", "mean"), dst_x=("dst", "min"), dst_m=("dst", "mean"), dst_last=("dst", "last"), p10_max=("p10", "max"), fwh_s=("fwh", "sum"), prs_x=("prs", "max"), elc_x=("elc", "max"), cs2_m=("cs2", "mean"), sb_m=("sb", "mean"), ma_min=("ma", "min"), ma_m=("ma", "mean"))
+        g = raw.groupby("date", as_index=False).agg(w_m=("spd","mean"), w_x=("spd","max"), bz_m=("bz","mean"), bz_n=("bz","min"), d_m=("dens","mean"), d_x=("dens","max"), cpl_m=("cpl","mean"), bt_m=("bt", "mean"), bt_x=("bt", "max"), bz_sf=("bz_s5", "mean"), bz_si=("bz_si", "sum"), nw_m=("nw", "mean"), nw_x=("nw", "max"), ak_m=("ak", "mean"), pt_m=("ptemp", "mean"), beta_min=("beta", "min"), ap_m=("ap", "mean"), dst_x=("dst", "min"), dst_m=("dst", "mean"), dst_last=("dst", "last"), p10_max=("p10", "max"), fwh_s=("fwh", "sum"), prs_x=("prs", "max"), elc_x=("elc", "max"), cs2_m=("cs2", "mean"), sb_m=("sb", "mean"), ma_min=("ma", "min"), ma_m=("ma", "mean"))
         g["dst_r"] = g["dst_last"] - g["dst_x"]; g["lp10"] = np.where(g["p10_max"].notna(), np.log10(g["p10_max"].clip(lower=1e-3)), np.nan)
         return g.drop(columns=["dst_last", "p10_max"])
     except Exception as ye: print("OMNI2 year skip:", yr, ye); return pd.DataFrame()
-def backfill_omni2_daily(hist_df):
-    if all(c in hist_df.columns and hist_df[c].notna().sum() > 3000 for c in ["clock_sin2_mean", "imf_sigma_b_mean", "alfven_mach_min"]): return hist_df
+def backfill_gfz_kp_daily(hist_df):
+    import urllib.request
     try:
-        min_yr = max(1995, int(str(hist_df["date"].min())[:4])) if not hist_df.empty else 1995; max_yr = datetime.now(timezone.utc).year
-        with ThreadPoolExecutor(max_workers=8) as ex: parts = [df_y for df_y in ex.map(_fetch_omni_year, range(min_yr, max_yr + 1)) if not df_y.empty]
+        d = pd.to_datetime(hist_df['date'], errors='coerce').dropna().sort_values()
+        gap = int(d.diff().dt.days.max()) if len(d) > 1 else 0
+        tod = pd.Timestamp(datetime.now(timezone.utc).date())
+        ok = gap <= 1 and len(d) and (tod - d.max()).days <= 2
+        if ok and 'kp_max' in hist_df and hist_df['kp_max'].isna().sum() == 0:
+            return hist_df
+        lo = d.min().strftime('%Y-%m-%d') if len(d) else '2017-01-01'
+        hi = tod.strftime('%Y-%m-%d')
+        u = 'https://kp.gfz.de/app/files/Kp_ap_Ap_SN_F107_nowcast.txt'
+        raw = urllib.request.urlopen(u, timeout=15).read().decode('utf-8', 'ignore')
+        rows = []
+        for ln in raw.splitlines():
+            if not ln or ln.startswith('#'): continue
+            p = ln.split()
+            if len(p) < 27: continue
+            ds = f'{int(p[0]):04d}-{int(p[1]):02d}-{int(p[2]):02d}'
+            if ds < lo or ds > hi: continue
+            kps = [float(x) for x in p[7:15] if float(x) >= 0]
+            if not kps: continue
+            aps = [float(x) for x in p[15:23] if float(x) >= 0]
+            ap_v = float(p[23]) if float(p[23]) >= 0 else (float(np.mean(aps)) if aps else np.nan)
+            sn_v = float(p[24]) if float(p[24]) >= 0 else np.nan
+            f107 = float(p[25]) if float(p[25]) > 0 else np.nan
+            kstd = float(np.std(kps, ddof=1)) if len(kps) > 1 else 0.0
+            rows.append({'date': ds, 'kp_max': max(kps), 'kp_mean': float(np.mean(kps)),
+                'kp_std': kstd, 'kp_last_3h_mean': kps[-1], 'ap_daily': ap_v,
+                'sunspots': sn_v, 'solar_flux': f107})
+        if not rows: return hist_df
+        gfz = pd.DataFrame(rows).drop_duplicates('date', keep='last').set_index('date')
+        base = hist_df.drop_duplicates('date', keep='last').set_index('date')
+        out = base.combine_first(gfz).reset_index().sort_values('date').reset_index(drop=True)
+        print('Backfilled GFZ daily Kp/Ap/SN/F10.7 across', len(out), 'rows')
+        return out
+    except Exception as e: print('GFZ Kp backfill skip:', e); return hist_df
+def backfill_omni2_daily(hist_df):
+    hist_df = backfill_gfz_kp_daily(hist_df)
+    try:
+        yrs = pd.to_datetime(hist_df['date'], errors='coerce').dt.year
+        m = pd.Series(False, index=hist_df.index)
+        for c in ['wind_max','clock_sin2_mean','imf_sigma_b_mean','alfven_mach_min']:
+            m |= (hist_df[c].isna() if c in hist_df.columns else True)
+        max_yr = datetime.now(timezone.utc).year
+        vc = yrs[m].value_counts().items()
+        need = sorted(int(y) for y, n in vc if pd.notna(y) and 1995<=int(y)<=max_yr and (n>5 or int(y)>=2025))
+        if not need: return hist_df
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            parts = [d for d in ex.map(_fetch_omni_year, need) if not d.empty]
         if not parts: return hist_df
-        omni_df = pd.concat(parts, ignore_index=True).drop_duplicates("date"); out = hist_df.merge(omni_df, on="date", how="left")
-        pairs = [("bt_mean", "bt_m"), ("bt_max", "bt_x"), ("bz_south_frac", "bz_sf"), ("bz_south_int", "bz_si"), ("newell_mean", "nw_m"), ("newell_max", "nw_x"), ("akasofu_mean", "ak_m"), ("proton_temp_mean", "pt_m"), ("plasma_beta_min", "beta_min"), ("ap_daily", "ap_m"), ("dst_min", "dst_x"), ("dst_mean", "dst_m"), ("dst_recovery", "dst_r"), ("log_proton_10mev_max", "lp10"), ("fast_wind_hours", "fwh_s"), ("pressure_max", "prs_x"), ("electric_max", "elc_x"), ("clock_sin2_mean", "cs2_m"), ("imf_sigma_b_mean", "sb_m"), ("alfven_mach_min", "ma_min"), ("alfven_mach_mean", "ma_m")]
+        omni_df = pd.concat(parts, ignore_index=True).drop_duplicates('date')
+        out = hist_df.merge(omni_df, on='date', how='left')
+        pairs = [('wind_mean','w_m'),('wind_max','w_x'),('bz_mean','bz_m'),
+            ('bz_min','bz_n'),('density_mean','d_m'),('density_max','d_x'),
+            ('coupling_mean','cpl_m'),('bt_mean','bt_m'),('bt_max','bt_x'),
+            ('bz_south_frac','bz_sf'),('bz_south_int','bz_si'),('newell_mean','nw_m'),
+            ('newell_max','nw_x'),('akasofu_mean','ak_m'),('proton_temp_mean','pt_m'),
+            ('plasma_beta_min','beta_min'),('ap_daily','ap_m'),('dst_min','dst_x'),
+            ('dst_mean','dst_m'),('dst_recovery','dst_r'),('log_proton_10mev_max','lp10'),
+            ('fast_wind_hours','fwh_s'),('pressure_max','prs_x'),('electric_max','elc_x'),
+            ('clock_sin2_mean','cs2_m'),('imf_sigma_b_mean','sb_m'),
+            ('alfven_mach_min','ma_min'),('alfven_mach_mean','ma_m')]
         for tgt, src_c in pairs:
             if tgt not in out.columns: out[tgt] = np.nan
-            out[tgt] = pd.to_numeric(out[tgt], errors="coerce").combine_first(out[src_c])
-        out = out.drop(columns=[s for _, s in pairs]); print("Backfilled OMNI2 physics + sigmaB + Mach across", int(out["imf_sigma_b_mean"].notna().sum()), "rows"); return out
-    except Exception as e: print("OMNI2 daily backfill skip:", e); return hist_df
+            out[tgt] = pd.to_numeric(out[tgt], errors='coerce').combine_first(out[src_c])
+        out = out.drop(columns=[s for _, s in pairs])
+        print('Backfilled OMNI2 across', int(out['imf_sigma_b_mean'].notna().sum()), 'rows')
+        return out
+    except Exception as e: print('OMNI2 daily backfill skip:', e); return hist_df
 
 def merge_gfz_hp30(df):
     for c in ["hp30_max", "hp30_last_3h_max", "hp30_ramp_6h"]:
@@ -234,9 +291,9 @@ def update_dataset():
     realtime = pull_noaa_realtime()
     kp_map, g1_map = pull_noaa_benchmarks()
     realtime['date'] = realtime['date'].astype(str)
-    combined = pd.concat([hist, realtime], ignore_index=True).sort_values('date').drop_duplicates(subset=['date'], keep='last').reset_index(drop=True)
+    combined = realtime.drop_duplicates('date', keep='last').set_index('date').combine_first(hist.drop_duplicates('date', keep='last').set_index('date')).reset_index().sort_values('date').reset_index(drop=True)
     for col in ["sunspots", "solar_flux"]: combined[col] = pd.to_numeric(combined[col], errors="coerce").ffill()
-    for col in ["wind_mean", "wind_max", "bz_mean", "bz_min", "density_mean", "density_max", "pressure_max", "electric_max", "coupling_mean"]: combined[col] = pd.to_numeric(combined[col], errors="coerce").ffill(limit=2)
+    for col in ["wind_mean", "wind_max", "bz_mean", "bz_min", "density_mean", "density_max", "pressure_max", "electric_max", "coupling_mean"]: combined[col] = pd.to_numeric(combined[col], errors="coerce")
     for col in EXTRA_FEATURES:
         combined[col] = pd.to_numeric(combined[col], errors='coerce') if col in combined.columns else np.nan
     dt_idx = pd.to_datetime(combined['date'])
@@ -492,7 +549,7 @@ def render_extra_charts(df, metrics, y_val, val_probs, active_cols=None, X_fit=N
             b2.set_xticklabels([xl[i] for i in xt[::2]], rotation=35, ha="right")
             for r_i in range(norm_v.shape[0]):
                 for c_i in range(norm_v.shape[1]):
-                    b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}" if np.isfinite(norm_v[r_i, c_i]) else "N/A", ha="center", va="center", color="#0d1117" if (np.isfinite(norm_v[r_i, c_i]) and norm_v[r_i, c_i] > 0.65) else "#f0f6fc", fontsize=6.5, fontweight="bold")
+                    b2.text(c_i, r_i, f"{norm_v[r_i, c_i]:.1f}" if np.isfinite(norm_v[r_i, c_i]) else "N/A", ha="center", va="center", color="#0d1117" if (np.isfinite(norm_v[r_i, c_i]) and norm_v[r_i, c_i] <= 0.65) else "#f0f6fc", fontsize=6.5, fontweight="bold")
             b2.set_title("14-Day Intensity (x All-Time 95th Pct)", color="#f0f6fc", fontsize=10, fontweight="bold")
             cb = fig2.colorbar(im, ax=b2, fraction=0.046, pad=0.03); cb.set_label('Intensity (x 95th Pct)', color='#c9d1d9', fontsize=8.5); cb.ax.tick_params(colors='#c9d1d9', labelsize=8)
         plt.tight_layout()
