@@ -176,7 +176,7 @@ def merge_gfz_hp30(df):
         rk = h_df.groupby("date").cumcount(ascending=False); l3 = h_df[rk < 6].groupby("date")["hp"].max().rename("hp30_l3")
         g = h_df.groupby("date").agg(hp30_x=("hp", "max"), hp30_m=("hp", "mean")).join(l3, how="left").reset_index(); g["hp30_r"] = g["hp30_l3"] - g["hp30_m"]; return g[["date", "hp30_x", "hp30_l3", "hp30_r"]]
     parts = []
-    if int(pd.to_numeric(df["hp30_max"], errors="coerce").notna().sum()) < 3000:
+    if int(pd.to_numeric(df["hp30_max"], errors="coerce").isna().sum()) > 20:
         try:
             raw = pd.read_csv("https://kp.gfz.de/app/files/Hp30_ap30_complete_series.txt", sep=r"\s+", comment="#", header=None, usecols=[0, 1, 2, 3, 7], names=["yr", "mo", "dy", "ts", "hp"])
             raw["date"] = raw["yr"].astype(int).astype(str) + "-" + raw["mo"].astype(int).astype(str).str.zfill(2) + "-" + raw["dy"].astype(int).astype(str).str.zfill(2); parts.append(_agg_hp(raw))
@@ -342,7 +342,7 @@ def update_dataset():
     combined['sin_doy'] = np.sin(2.0 * np.pi * doy / 365.25)
     combined['cos_doy'] = np.cos(2.0 * np.pi * doy / 365.25)
     combined['semiannual_rm'] = np.cos(4.0 * np.pi * (doy - 80.0) / 365.25)
-    combined['cme_transit_hours'] = 1.5e6 / (combined['wind_max'].clip(lower=200.0) * 3600.0)
+    combined['cme_transit_hours'] = 1.5e8 / (combined['wind_max'].clip(lower=200.0) * 3600.0)
     combined['shock_proxy'] = (combined['wind_max'] - combined['wind_mean']).clip(lower=0.0) * combined['density_spike'].fillna(1.0)
     combined['bz_min_2d'] = combined['bz_min'].rolling(2, min_periods=1).min()
     combined['alfven_shock_idx'] = combined['wind_change'].clip(lower=0.0) * np.sqrt(combined['density_max'].clip(lower=0.1))
@@ -351,7 +351,7 @@ def update_dataset():
     combined['next_kp_max'] = combined['kp_max'].shift(-1)
     td_u = datetime.now(timezone.utc).strftime('%Y-%m-%d'); combined['storm'] = np.where((combined['forecast_date'].astype(str) < td_u) & combined['next_kp_max'].notna(), (combined['next_kp_max'] >= 5.0).astype(float), np.nan)
     combined = merge_nasa_donki(merge_gfz_hp30(combined.drop(columns=['next_kp_max', 'bz_south_2d_sum', 'newell_2d_sum'], errors='ignore')))
-    for zc in ['radio_burst_count','flare_m_plus_mins','flare_m_prob','flare_x_prob','donki_cme_arrival_prob','donki_cme_max_speed','donki_enlil_kp_max']:
+    for zc in ['donki_cme_arrival_prob','donki_cme_max_speed','donki_enlil_kp_max']:
       if zc in combined.columns: combined[zc] = pd.to_numeric(combined[zc], errors='coerce').fillna(0.0)
     combined['wind_rec_max_26_28'] = combined['wind_max'].shift(26).rolling(3, min_periods=1).max().fillna(combined['wind_27_days_ago'])
     combined['newell_rec_max_26_28'] = combined['newell_mean'].shift(26).rolling(3, min_periods=1).max().fillna(combined['newell_mean'])
@@ -758,7 +758,7 @@ def train_and_forecast(df, benchmarks=None):
     metrics["live_30d_hit_rate"] = round(float(np.mean(_ev30["predicted_storm"].astype(int) == _ev30["actual_storm"].astype(int))), 4) if len(_ev30) > 0 else np.nan
     print("[LIVE-30D] n=", metrics["live_30d_n"], "| Brier=", metrics["live_30d_brier"], "| HitRate=", metrics["live_30d_hit_rate"])
     forecasts_all.to_csv(FORECASTS_CSV, index=False); metrics_df = pd.concat([pd.read_csv(METRICS_CSV), pd.DataFrame([metrics])], ignore_index=True) if os.path.exists(METRICS_CSV) else pd.DataFrame([metrics]); metrics_df.to_csv(METRICS_CSV, index=False)
-    with sqlite3.connect(DB_PATH) as conn: df.to_sql("daily_observations", conn, if_exists="replace", index=False); forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False); metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
+    with sqlite3.connect(DB_PATH) as conn: df.to_sql("daily_observations", conn, if_exists="replace", index=False); df.to_csv(__import__("pathlib").Path(CHART_PNG).parent/"daily_observations_db.csv", index=False); forecasts_all.to_sql("daily_forecasts", conn, if_exists="replace", index=False); metrics_df.to_sql("model_metrics_history", conn, if_exists="replace", index=False)
     render_charts(df, forecasts_all, metrics, y_val, val_probs); render_extra_charts(df, metrics, y_val, val_probs, active_cols, X, y); latest = forecasts_all.iloc[-1]
     print("Latest forecast:", latest["forecast_date"], round(float(latest["probability"]), 4), latest["risk_level"], "G2+:", round(float(latest.get("g2_probability", 0.0)), 4), "ExpKp:", round(float(latest.get("expected_kp_max", 0.0)), 2), "thr:", best_t, "weights:", weights)
     print("OOF AUC:", round(auc_s, 4), "PR-AUC:", round(ap_s, 4), "BSS:", round(bss, 4), "ECE:", round(ece_s, 4), "Platt:", (f"a={cal_full.coef_[0,0]:.3f},b={cal_full.intercept_[0]:+.3f}" if cal_full is not None else "raw"), "Active features:", len(active_cols))
