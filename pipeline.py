@@ -404,7 +404,7 @@ def optimize_blend_weights(y_true, p_list):
 def render_charts(df, forecasts_all, metrics, y_val, val_probs, oof_series=None):
     obs_aligned = df[['forecast_date', 'wind_max', 'bz_min', 'dst_min']].drop_duplicates(subset=['forecast_date'], keep='last').copy()
     obs_actual_kp = df[['date', 'kp_max']].drop_duplicates(subset=['date'], keep='last').rename(columns={'date': 'forecast_date'})
-    _end = pd.to_datetime(forecasts_all['forecast_date']).max(); _n_fc = int(pd.to_numeric(forecasts_all['probability'], errors='coerce').notna().sum()); _win_days = max(14, min(30, _n_fc + 10)); _cal = pd.DataFrame({'forecast_date': pd.date_range(_end - pd.Timedelta(days=_win_days - 1), _end, freq='D').strftime('%Y-%m-%d')}); merged = _cal.merge(forecasts_all.drop_duplicates('forecast_date', keep='last'), on='forecast_date', how='left').merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
+    _end = pd.to_datetime(forecasts_all['forecast_date']).max(); _today_utc = pd.Timestamp.now('UTC').strftime('%Y-%m-%d'); _prosp = forecasts_all[forecasts_all['probability'].notna() & (forecasts_all['forecast_date'].astype(str) >= _today_utc)]; _n_fc = int(len(_prosp)); _win_days = max(14, min(30, _n_fc * 7 + 7)); _cal = pd.DataFrame({'forecast_date': pd.date_range(_end - pd.Timedelta(days=_win_days - 1), _end, freq='D').strftime('%Y-%m-%d')}); merged = _cal.merge(forecasts_all.drop_duplicates('forecast_date', keep='last'), on='forecast_date', how='left').merge(obs_aligned, on='forecast_date', how='left').merge(obs_actual_kp, on='forecast_date', how='left')
     if oof_series is not None:
         merged['oof_prob'] = merged['forecast_date'].map(oof_series)
     dates = pd.to_datetime(merged['forecast_date'])
@@ -428,7 +428,7 @@ def render_charts(df, forecasts_all, metrics, y_val, val_probs, oof_series=None)
     storm_hits = merged[merged['actual_storm'] == 1.0]
     if not storm_hits.empty:
         axes[0].scatter(pd.to_datetime(storm_hits['forecast_date']), storm_hits['probability'] * 100.0, color='#f85149', marker='*', s=135, zorder=5, label='Verified Storm (Kp >= 5)')
-    axes[0].set_ylim(0, min(105.0, max(25.0, float(probs_pct.max()) * 1.25))); axes[0].set_yticks([0, 20, 40, 60, 80, 100])
+    axes[0].set_ylim(0, min(105.0, max(25.0, float(probs_pct.max()) * 1.25)))
     latest = merged.dropna(subset=['probability']).iloc[-1]
     sub = f"Latest ({latest['forecast_date']}): {latest['probability']:.1%} [{latest['risk_level']}]  |  OOF AUC: {metrics['roc_auc']:.3f}  |  PR-AUC: {metrics['avg_precision']:.3f}  |  BSS: {metrics['brier_skill_score']:+.3f}  |  ECE: {metrics['ece']:.3f}"
     axes[0].set_title(f'{_win_days}-Day Geomagnetic Storm Forecast & Solar Wind Drivers\n{sub}', color='#f0f6fc', fontsize=10.5, fontweight='bold', pad=26)
