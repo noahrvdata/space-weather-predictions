@@ -14,8 +14,8 @@
 - **Live Kaggle Dataset:** [datanoahrv/space-weather-daily-predictions](https://www.kaggle.com/datasets/datanoahrv/space-weather-daily-predictions)
 
 <!-- LIVE_FORECAST_START -->
-### Latest Operational Forecast (`2026-12-15`)
-- **Storm Probability (`Kp >= 5.0`):** `5.48%` (**LOW** | Alert Thr: `20.2%`) | **G2+:** `0.32%` | **Exp Kp:** `3.51`
-- **Strictly Causal Nested OOF:** ROC-AUC `0.825` | PR-AUC `0.404` | BSS `+0.192` | ECE `0.008`
-- **Last Updated (UTC):** `2026-12-14T15:48:32Z`
+### Latest Operational Forecast (`2026-12-16`)
+- **Storm Probability (`Kp >= 5.0`):** `4.82%` (**LOW** | Alert Thr: `19.1%`) | **G2+:** `0.31%` | **Exp Kp:** `3.46`
+- **Strictly Causal Nested OOF:** ROC-AUC `0.825` | PR-AUC `0.405` | BSS `+0.192` | ECE `0.007`
+- **Last Updated (UTC):** `2026-12-15T15:32:01Z`
 <!-- LIVE_FORECAST_END -->
