@@ -2,60 +2,60 @@
   "validation": "causal_nested_5fold_gap1",
   "oof_rows": 3144,
   "roc_auc_ci95": [
-    0.8003,
-    0.852
+    0.8001,
+    0.855
   ],
   "pr_auc_ci95": [
-    0.3471,
-    0.4746
+    0.3476,
+    0.4699
   ],
   "bss_ci95": [
-    0.1467,
-    0.2359
+    0.1502,
+    0.235
   ],
   "ece_ci95": [
-    0.0074,
-    0.0196
+    0.0063,
+    0.0175
   ],
   "persistence_bss": -0.4172,
   "regimes": {
     "solar_min": {
-      "n": 1381,
-      "auc": 0.8396,
-      "bss": 0.0982
+      "n": 1380,
+      "auc": 0.8417,
+      "bss": 0.0996
     },
     "solar_max": {
-      "n": 1763,
-      "auc": 0.7899,
-      "bss": 0.1883
+      "n": 1764,
+      "auc": 0.7912,
+      "bss": 0.1881
     }
   },
   "baselines": {
     "persistence_bss": -0.4172,
-    "wind_bz_rule_bss": -0.3333,
+    "wind_bz_rule_bss": -0.335,
     "kp_linear_proxy": {
       "n": 3144,
-      "auc": 0.7333,
-      "brier": 0.1166
+      "auc": 0.7331,
+      "brier": 0.1167
     },
     "noaa_swpc_g1": {
-      "n": 30,
+      "n": 31,
       "auc": 1.0,
-      "brier": 0.0443
+      "brier": 0.0464
     }
   },
   "severity": {
     "g1_5_to_5_9": {
       "events": 178,
-      "mean_pred_prob": 0.2197,
-      "recall_at_thr": 0.4101,
-      "threshold": 0.178
+      "mean_pred_prob": 0.2207,
+      "recall_at_thr": 0.3764,
+      "threshold": 0.199
     },
     "g2_plus_6_plus": {
       "events": 82,
-      "mean_pred_prob": 0.3197,
-      "recall_at_thr": 0.6098,
-      "threshold": 0.178
+      "mean_pred_prob": 0.32,
+      "recall_at_thr": 0.5732,
+      "threshold": 0.199
     }
   }
 }
